@@ -1,8 +1,10 @@
 /* ============================================================
-   Zenbalance — سیستم دو طرح رابط کاربری (کلاسیک / مدرن)
+   Zenbalance — سیستم دو طرح رابط کاربری (کلاسیک / مدرن) + پوسته موبایل
    - انتخاب کاربر در localStorage با کلید zen_ui_mode ذخیره می‌شود
    - طرح مدرن = کلاس zen-modern روی تگ html
-   - دکمه دسترسی سریع در نوار بالا + برگه انتخاب در اولین اجرا
+   - نوار ناوبری پایینِ قابل شخصی‌سازی + دکمه شناور (لوگوی اپ) با
+     دو حالت «هوشمند» (زمینه‌ای) و «شخصی» + درگ + نمایش/عدم نمایش
+   - دسترسی سریع داشبورد: همیشه اولین پنل + قابل شخصی‌سازی
    ============================================================ */
 (function () {
   "use strict";
@@ -11,6 +13,7 @@
   var THEME_COLOR = { classic: "#131428", modern: "#f4f6f9" };
   var cur = null; // حالت فعلی (null یعنی هنوز انتخاب نشده)
 
+  /* ---------- ذخیره‌سازی ساده و JSON ---------- */
   function storageGet() {
     try {
       var v = localStorage.getItem(KEY);
@@ -19,6 +22,17 @@
   }
   function storageSet(v) {
     try { localStorage.setItem(KEY, v); } catch (e) {}
+  }
+  function jget(k, d) {
+    try {
+      var v = localStorage.getItem(k);
+      if (!v) return JSON.parse(JSON.stringify(d));
+      var p = JSON.parse(v);
+      return (p && typeof p === "object") ? p : JSON.parse(JSON.stringify(d));
+    } catch (e) { return JSON.parse(JSON.stringify(d)); }
+  }
+  function jset(k, v) {
+    try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {}
   }
 
   function applyClass(mode) {
@@ -34,7 +48,6 @@
     applyClass(mode);
     if (save) storageSet(mode);
     try { document.dispatchEvent(new CustomEvent("zen-ui-mode", { detail: mode })); } catch (e) {}
-    refreshHeaderBtn();
   }
 
   window.zenGetUIMode = getMode;
@@ -51,7 +64,6 @@
     if (e.key === KEY && (e.newValue === "modern" || e.newValue === "classic")) {
       cur = e.newValue;
       applyClass(cur);
-      refreshHeaderBtn();
     }
   });
 
@@ -144,7 +156,6 @@
     var r = btn.getBoundingClientRect();
     pop.style.top = (r.bottom + 6) + "px";
     pop.style.insetInlineStart = "auto";
-    /* نزدیک به دکمه، بدون خروج از صفحه */
     var left = Math.min(r.left, window.innerWidth - 260);
     pop.style.left = Math.max(8, left) + "px";
     var t = document.createElement("div");
@@ -154,7 +165,6 @@
     var mode = getMode();
     pop.appendChild(optionButton("modern", "طرح مدرن (جدید)", "روشن، مینیمال و کاربردی", mode === "modern"));
     pop.appendChild(optionButton("classic", "طرح کلاسیک (فعلی)", "سرمه‌ای و طلایی", mode === "classic"));
-    /* گزینه‌ها با onPick پیش‌فرضِ optionButton کار می‌کنند */
     document.body.appendChild(pop);
   }
 
@@ -168,11 +178,6 @@
 
   /* ---------- دکمه هدر + برگه اولین اجرا ---------- */
   var headerBtn = null;
-
-  function refreshHeaderBtn() {
-    if (!headerBtn) return;
-    /* وضعیت فعال در منوی بازشو هنگام باز شدن خوانده می‌شود؛ اینجا فقط جهت آینده */
-  }
 
   function ensureHeaderButton() {
     var header = document.querySelector("header");
@@ -198,7 +203,6 @@
     if (msAuto) msAuto.insertBefore(headerBtn, msAuto.firstChild);
     else row.appendChild(headerBtn);
 
-    /* برگه انتخاب اولین اجرا — فقط وقتی هنوز انتخابی ثبت نشده */
     if (storageGet() === null && !document.getElementById("zen-ui-sheet-overlay")) {
       setTimeout(showFirstRunSheet, 350);
     }
@@ -238,7 +242,6 @@
 
     ov.appendChild(sheet);
     ov.addEventListener("click", function () {
-      /* بستن بدون انتخاب = ادامه با طرح کلاسیک و عدم نمایش مجدد */
       ov.remove();
       setMode("classic", true);
     });
@@ -246,21 +249,54 @@
   }
 
   /* ============================================================
-     پوسته موبایل «طرح مدرن»: نوار ناوبری پایین + دکمه اقدام سریع
-     + برگه «بیشتر» (منوی کامل جستجودار). در طرح کلاسیک هیچ‌کدام
-     از این‌ها نمایش داده نمی‌شوند (کنترل با CSS و کلاس zen-modern).
+     پوسته موبایل «طرح مدرن»: نوار ناوبری پایینِ شخصی‌سازی‌پذیر
+     + دکمه شناور (لوگوی اپ) با حالت هوشمند/شخصی
      ============================================================ */
 
   var QUICK_TITLES = ["فاکتور فروش", "فاکتور خرید", "ثبت سریع", "اشخاص", "کالاها"];
   var MENU_GROUP_TITLES = ["تعاریف", "محصولات", "انبارداری", "فاکتورها", "امور مالی", "اسناد", "گزارشات و دفاتر", "امکانات", "پشتیبانی"];
-  var NAV = [
-    { key: "dash",  label: "داشبورد", tab: "داشبورد", quick: null },
-    { key: "sales", label: "فروش",    tab: "فاکتورهای فروش و خدمات", quick: "فاکتور فروش" },
-    { key: "buy",   label: "خرید",    tab: "فاکتورهای خرید", quick: "فاکتور خرید" },
-    { key: "goods", label: "کالاها",  tab: "کالاها", quick: "کالاها" },
-    { key: "more",  label: "بیشتر",   tab: null, quick: null }
+
+  /* مقصدهای ثابت برای نوار پایین و ناوبری */
+  var DEST = {
+    dash:    { label: "داشبورد",        tab: "داشبورد" },
+    sales:   { label: "فروش",           tab: "فاکتورهای فروش و خدمات", quick: "فاکتور فروش" },
+    buy:     { label: "خرید",           tab: "فاکتورهای خرید", quick: "فاکتور خرید" },
+    goods:   { label: "کالاها",         tab: "کالاها", quick: "کالاها" },
+    persons: { label: "اشخاص",          quick: "اشخاص" },
+    quick:   { label: "ثبت سریع فروش",  quick: "ثبت سریع" }
+  };
+  var DEST_KEYS = ["dash", "sales", "buy", "goods", "persons", "quick"];
+  var NAV_DEFAULT = ["dash", "sales", "buy", "goods"];
+  var NAV_MAX = 5; /* + «بیشتر» همیشه آخر */
+
+  /* کلیدهای تنظیمات */
+  var K_NAV = "zen_nav_cfg";
+  var K_QA = "zen_qa_cfg";
+  var K_FAB = "zen_fab_cfg";
+  var K_FAB_POS = "zen_fab_pos";
+
+  function getNavCfg() {
+    var c = jget(K_NAV, NAV_DEFAULT);
+    if (!Array.isArray(c)) return NAV_DEFAULT.slice();
+    var out = [];
+    c.forEach(function (k) { if (DEST_KEYS.indexOf(k) >= 0 && out.indexOf(k) < 0) out.push(k); });
+    if (!out.length) out = NAV_DEFAULT.slice();
+    return out.slice(0, NAV_MAX);
+  }
+
+  /* ---------- اکشن‌های داشبورد (دکمه‌های دسترسی سریع برنامه) ---------- */
+  var DASH_ACTIONS = [
+    { label: "ثبت سریع فروش", icon: "⚡" },
+    { label: "فاکتور فروش", icon: "🧾" },
+    { label: "فاکتور خرید", icon: "📥" },
+    { label: "دریافت", icon: "💰" },
+    { label: "پرداخت", icon: "💸" },
+    { label: "ورود کالا", icon: "📦" },
+    { label: "خروج کالا", icon: "📤" },
+    { label: "مانده اشخاص", icon: "📊" }
   ];
 
+  /* ---------- یافتن دکمه‌ها ---------- */
   function headerBtnByTitle(t) {
     var h = document.querySelector("header");
     if (!h) return null;
@@ -287,18 +323,72 @@
     }
     return null;
   }
-  function navigate(target) {
-    /* ترجیح: تب باز موجود → دکمه سریع هدر → آیتم منوی کناری */
-    var tb = target.tab && tabBtnByTitle(target.tab);
-    if (tb) { tb.click(); return true; }
-    var qb = target.quick && headerBtnByTitle(target.quick);
-    if (qb) { qb.click(); return true; }
-    var ab = (target.tab || target.quick) && asideBtnByTitle(target.tab || target.quick);
-    if (ab) { ab.click(); return true; }
-    if (target.key === "dash") {
-      ab = asideBtnByTitle("داشبورد");
-      if (ab) { ab.click(); return true; }
+  function mainEl() {
+    return document.querySelector("main") || document.body;
+  }
+  function norm(s) { return (s || "").replace(/\s+/g, " ").trim(); }
+  function btnByText(label, root) {
+    root = root || mainEl();
+    var list = root.querySelectorAll("button");
+    var loose = null;
+    for (var i = 0; i < list.length; i++) {
+      var t = norm(list[i].textContent);
+      if (!t || t.length > 40) continue;
+      if (t === label) return list[i];
+      if (!loose && t.indexOf(label) >= 0) loose = list[i];
     }
+    return loose;
+  }
+  function activeTabText() {
+    var act = document.querySelector("[class*=rounded-t-lg].bg-background");
+    return act ? norm(act.textContent) : "";
+  }
+
+  /* اجرای یک مقصد: تب باز → دکمه سریع هدر → منوی کناری → دکمه در صفحه */
+  function resolveTarget(label) {
+    if (label === "داشبورد") { var d0 = asideBtnByTitle("داشبورد"); if (d0) { d0.click(); return true; } }
+    var qb = headerBtnByTitle(label);
+    if (qb) { qb.click(); return true; }
+    var ab = asideBtnByTitle(label);
+    if (ab) { ab.click(); return true; }
+    var tb = tabBtnByTitle(label);
+    if (tb) { tb.click(); return true; }
+    var mb = btnByText(label);
+    if (mb) { mb.click(); return true; }
+    return false;
+  }
+  /* اجرای مقصد نوار پایین با کلید (tab/quick دقیق‌تر از برچسب است) */
+  function runDest(key) {
+    var d = DEST[key];
+    if (!d) return runAction(key);
+    var tb = d.tab && tabBtnByTitle(d.tab);
+    if (tb) { tb.click(); return true; }
+    var qb = d.quick && headerBtnByTitle(d.quick);
+    if (qb) { qb.click(); return true; }
+    var ab = (d.tab || d.quick) && asideBtnByTitle(d.tab || d.quick);
+    if (ab) { ab.click(); return true; }
+    if (key === "dash") {
+      var a = asideBtnByTitle("داشبورد");
+      if (a) { a.click(); return true; }
+    }
+    return runAction(d.label);
+  }
+  /* اگر مستقیم نبود: برای اکشن‌های داشبورد اول به داشبورد برو بعد کلیک کن */
+  function runAction(label) {
+    if (resolveTarget(label)) return true;
+    var isDashAction = DASH_ACTIONS.some(function (a) { return a.label === label; });
+    if (isDashAction) {
+      var d = asideBtnByTitle("داشبورد");
+      if (d) {
+        d.click();
+        setTimeout(function () {
+          var b = btnByText(label);
+          if (b) b.click();
+        }, 500);
+        return true;
+      }
+    }
+    showToast("«" + label + "» در این صفحه یافت نشد");
     return false;
   }
 
@@ -334,75 +424,204 @@
     buy: [function () { return svgIcon(["M2.5 3h2l2.5 12.4a1.8 1.8 0 0 0 1.8 1.4h8.5a1.8 1.8 0 0 0 1.8-1.4L21 7H6"], [{ tag: "circle", cx: "9.5", cy: "20.5", r: "1.4" }, { tag: "circle", cx: "17.5", cy: "20.5", r: "1.4" }]); }],
     goods: [function () { return svgIcon(["M21 8.2a1.8 1.8 0 0 0-.9-1.55l-7.2-4.1a1.8 1.8 0 0 0-1.8 0l-7.2 4.1A1.8 1.8 0 0 0 3 8.2v7.6a1.8 1.8 0 0 0 .9 1.55l7.2 4.1a1.8 1.8 0 0 0 1.8 0l7.2-4.1a1.8 1.8 0 0 0 .9-1.55Z", "m3.4 7.1 8.6 4.9 8.6-4.9", "M12 21.6V12"]); }],
     more: [function () { return svgIcon([], [{ tag: "rect", x: "3", y: "3", width: "7.5", height: "7.5", rx: "1.8" }, { tag: "rect", x: "13.5", y: "3", width: "7.5", height: "7.5", rx: "1.8" }, { tag: "rect", x: "3", y: "13.5", width: "7.5", height: "7.5", rx: "1.8" }, { tag: "rect", x: "13.5", y: "13.5", width: "7.5", height: "7.5", rx: "1.8" }]); }],
-    plus: [function () { return svgIcon(["M5 12h14", "M12 5v14"]); }],
+    persons: [function () { return svgIcon(["M15.5 21v-2a3.5 3.5 0 0 0-3.5-3.5H7A3.5 3.5 0 0 0 3.5 19v2", "M9.5 11.5a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z", "M17 11l2 2 4-4.5"]); }],
+    quick: [function () { return svgIcon(["m13 2-4.5 8h5L9 20l9-11h-5l1.5-7Z"]); }],
+    gear: [function () { return svgIcon(["M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z", "m19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.9 19.3a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.7 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01A1.7 1.7 0 0 0 10.1 3V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03Z"]); }],
+    up: [function () { return svgIcon(["m18 15-6-6-6 6"]); }],
+    down: [function () { return svgIcon(["m6 9 6 6 6-6"]); }],
     search: [function () { return svgIcon([], [{ tag: "circle", cx: "11", cy: "11", r: "7" }, { tag: "path", d: "m20 20-3.2-3.2" }]); }],
-    close: [function () { return svgIcon(["M18 6 6 18", "m6 6 12 12"]); }]
+    close: [function () { return svgIcon(["M18 6 6 18", "m6 6 12 12"]); }],
+    spark: [function () { return svgIcon(["M12 2v4", "m12 18 0 4", "m4.9 4.9 2.9 2.9", "m16.2 16.2 2.9 2.9", "M2 12h4", "m18 12 4 0", "m4.9 19.1 2.9-2.9", "m16.2 7.8 2.9-2.9"]); }]
   };
 
-  /* ---------- نوار ناوبری پایین ---------- */
+  /* ============================================================
+     نوار ناوبری پایین (قابل شخصی‌سازی)
+     ============================================================ */
   var bottomNav = null;
-  function ensureBottomNav() {
-    if (!document.body) return;
-    var loggedIn = !!document.querySelector("header");
-    if (!loggedIn) {
-      if (bottomNav && bottomNav.isConnected) bottomNav.remove();
-      var f = document.getElementById("zen-fab");
-      if (f && f.isConnected) f.remove();
-      bottomNav = null;
-      return;
-    }
+  var bottomNavCfgStr = "";
+
+  function navItemButton(key) {
+    var d = DEST[key];
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "zen-nav-item";
+    b.setAttribute("data-key", key);
+    b.setAttribute("data-tab", (d && d.tab) || "");
+    b.appendChild(svgIcon(ICONS[key][0]()));
+    var s = document.createElement("span");
+    s.textContent = d ? d.label : "";
+    b.appendChild(s);
+    b.addEventListener("click", function () { runDest(key); });
+    return b;
+  }
+  function moreButton() {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "zen-nav-item";
+    b.setAttribute("data-key", "more");
+    b.setAttribute("data-tab", "");
+    b.appendChild(svgIcon(ICONS.more[0]()));
+    var s = document.createElement("span");
+    s.textContent = "بیشتر";
+    b.appendChild(s);
+    b.addEventListener("click", function () { openMenuSheet(); });
+    return b;
+  }
+
+  function renderBottomNav() {
+    var cfg = getNavCfg();
+    var str = JSON.stringify(cfg);
+    if (bottomNav && bottomNav.isConnected && str === bottomNavCfgStr) return;
+    bottomNavCfgStr = str;
     if (!bottomNav || !bottomNav.isConnected) {
       bottomNav = document.createElement("nav");
       bottomNav.id = "zen-bottom-nav";
       bottomNav.setAttribute("aria-label", "ناوبری اصلی");
-      NAV.forEach(function (item) {
-        var b = document.createElement("button");
-        b.type = "button";
-        b.className = "zen-nav-item";
-        b.setAttribute("data-tab", item.tab || "");
-        b.appendChild(svgIcon(ICONS[item.key][0]()));
-        var s = document.createElement("span");
-        s.textContent = item.label;
-        b.appendChild(s);
-        b.addEventListener("click", function () {
-          if (item.key === "more") { openMenuSheet(); return; }
-          navigate(item);
-        });
-        bottomNav.appendChild(b);
-      });
       document.body.appendChild(bottomNav);
     }
-    /* دکمه اقدام سریع */
-    var fab = document.getElementById("zen-fab");
-    if (!fab || !fab.isConnected) {
-      fab = document.createElement("button");
-      fab.type = "button";
-      fab.id = "zen-fab";
-      fab.title = "اقدام سریع";
-      fab.setAttribute("aria-label", "اقدام سریع");
-      fab.appendChild(svgIcon(ICONS.plus[0](), []));
-      fab.addEventListener("click", function (e) { e.stopPropagation(); openQuickSheet(); });
-      document.body.appendChild(fab);
+    while (bottomNav.firstChild) bottomNav.removeChild(bottomNav.firstChild);
+    cfg.forEach(function (k) { bottomNav.appendChild(navItemButton(k)); });
+    bottomNav.appendChild(moreButton());
+    var edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "zen-nav-edit";
+    edit.title = "شخصی‌سازی نوار پایین";
+    edit.setAttribute("aria-label", "شخصی‌سازی نوار پایین");
+    edit.appendChild(svgIcon(ICONS.gear[0](), []));
+    edit.querySelector("svg").setAttribute("width", "14");
+    edit.querySelector("svg").setAttribute("height", "14");
+    edit.addEventListener("click", function (e) {
+      e.stopPropagation();
+      openNavCustomizer();
+    });
+    bottomNav.appendChild(edit);
+    syncNavActive();
+  }
+
+  function ensureBottomNav() {
+    if (!document.body) return;
+    var loggedIn = !!document.querySelector("header");
+    if (!loggedIn) {
+      if (bottomNav && bottomNav.isConnected) { bottomNav.remove(); bottomNav = null; bottomNavCfgStr = ""; }
+      ensureFab();
+      return;
     }
+    renderBottomNav();
+    ensureFab();
     syncNavActive();
   }
 
   function syncNavActive() {
-    if (!bottomNav) return;
-    var act = document.querySelector("[class*=rounded-t-lg].bg-background");
-    var t = act ? act.textContent.trim() : "";
+    if (!bottomNav || !bottomNav.isConnected) return;
+    var t = activeTabText();
+    var sec = detectSection();
     var matched = false;
-    Array.from(bottomNav.children).forEach(function (it) {
-      var key = it.getAttribute("data-tab") || "";
-      var on = !!key && key === t;
+    Array.prototype.slice.call(bottomNav.querySelectorAll(".zen-nav-item")).forEach(function (it) {
+      var key = it.getAttribute("data-key") || "";
+      var tab = it.getAttribute("data-tab") || "";
+      var on = (!!tab && tab === t) || (!!key && key === sec);
       it.classList.toggle("zen-nav-active", on);
       if (on) matched = true;
     });
-    var more = bottomNav.querySelector('[data-tab=""]');
+    var more = bottomNav.querySelector('[data-key="more"]');
     if (more) more.classList.toggle("zen-nav-active", !matched);
   }
 
-  /* ---------- برگه‌ها (منو / اقدام سریع) ---------- */
+  /* ---------- شخصی‌سازی نوار پایین ---------- */
+  function openNavCustomizer() {
+    var cfg = getNavCfg();
+    var ui = buildSheet("شخصی‌سازی نوار پایین", false);
+    var hint = document.createElement("div");
+    hint.className = "zen-ui-menu-hint";
+    hint.textContent = "حداکثر " + NAV_MAX + " گزینه + «بیشتر». با فلش‌ها ترتیب را عوض کنید.";
+    ui.sheet.appendChild(hint);
+
+    var saved;
+    function commit() {
+      saved = cfg.slice(0, NAV_MAX);
+      jset(K_NAV, saved);
+      bottomNavCfgStr = "";
+      renderBottomNav();
+      showToast("نوار پایین به‌روزرسانی شد");
+    }
+
+    function row(key) {
+      var d = DEST[key];
+      var r = document.createElement("div");
+      r.className = "zen-cfg-row";
+      var chk = document.createElement("input");
+      chk.type = "checkbox";
+      chk.checked = cfg.indexOf(key) >= 0;
+      chk.addEventListener("change", function () {
+        if (chk.checked) {
+          if (cfg.length >= NAV_MAX) { chk.checked = false; showToast("حداکثر " + NAV_MAX + " گزینه"); return; }
+          cfg.push(key);
+        } else {
+          cfg = cfg.filter(function (k) { return k !== key; });
+        }
+        commit();
+      });
+      var lab = document.createElement("span");
+      lab.className = "zen-cfg-label";
+      lab.textContent = d.label;
+      r.appendChild(chk);
+      r.appendChild(lab);
+      var act = document.createElement("span");
+      act.className = "zen-cfg-actions";
+      var up = document.createElement("button");
+      up.type = "button";
+      up.className = "zen-cfg-arrow";
+      up.appendChild(svgIcon(ICONS.up[0]()));
+      up.querySelector("svg").setAttribute("width", "14");
+      up.querySelector("svg").setAttribute("height", "14");
+      up.addEventListener("click", function () {
+        var i = cfg.indexOf(key);
+        if (i > 0) { cfg.splice(i - 1, 0, cfg.splice(i, 1)[0]); commit(); }
+      });
+      var dn = document.createElement("button");
+      dn.type = "button";
+      dn.className = "zen-cfg-arrow";
+      dn.appendChild(svgIcon(ICONS.down[0]()));
+      dn.querySelector("svg").setAttribute("width", "14");
+      dn.querySelector("svg").setAttribute("height", "14");
+      dn.addEventListener("click", function () {
+        var i = cfg.indexOf(key);
+        if (i >= 0 && i < cfg.length - 1) { cfg.splice(i + 1, 0, cfg.splice(i, 1)[0]); commit(); }
+      });
+      act.appendChild(up);
+      act.appendChild(dn);
+      r.appendChild(act);
+      return r;
+    }
+
+    DEST_KEYS.forEach(function (k) { ui.listWrap.appendChild(row(k)); });
+    var locked = document.createElement("div");
+    locked.className = "zen-cfg-row zen-cfg-locked";
+    var lab = document.createElement("span");
+    lab.className = "zen-cfg-label";
+    lab.textContent = "بیشتر (منوی کامل — ثابت)";
+    locked.appendChild(lab);
+    ui.listWrap.appendChild(locked);
+
+    var reset = document.createElement("button");
+    reset.type = "button";
+    reset.className = "zen-ui-menu-item zen-cfg-reset";
+    reset.textContent = "بازنشانی به پیش‌فرض";
+    reset.addEventListener("click", function () {
+      jset(K_NAV, NAV_DEFAULT);
+      bottomNavCfgStr = "";
+      renderBottomNav();
+      showToast("نوار پایین به حالت پیش‌فرض بازگشت");
+      ui.ov.remove();
+    });
+    ui.sheet.appendChild(reset);
+
+    document.body.appendChild(ui.ov);
+  }
+
+  /* ============================================================
+     برگه‌ها (منو / ناوبری شناور)
+     ============================================================ */
   function buildSheet(titleText, withSearch) {
     var ov = document.createElement("div");
     ov.className = "zen-ui-sheet-overlay zen-ui-menu-overlay";
@@ -447,10 +666,10 @@
     return { ov: ov, sheet: sheet, listWrap: listWrap, search: search };
   }
 
-  function menuItemRow(text, hint, onClick) {
+  function menuItemRow(text, hint, onClick, extraClass) {
     var b = document.createElement("button");
     b.type = "button";
-    b.className = "zen-ui-menu-item";
+    b.className = "zen-ui-menu-item" + (extraClass ? " " + extraClass : "");
     var body = document.createElement("span");
     body.className = "zen-ui-menu-item-txt";
     body.textContent = text;
@@ -470,34 +689,49 @@
     return b;
   }
 
+  function closeAllSheets() {
+    var s = document.querySelectorAll(".zen-ui-menu-overlay");
+    for (var i = 0; i < s.length; i++) s[i].remove();
+  }
+
   function extractAsideMenu() {
     var aside = document.querySelector("aside");
     if (!aside) return null;
     var groups = [];
-    var cur = null;
+    var g = null;
     Array.prototype.slice.call(aside.querySelectorAll("button,a")).forEach(function (b) {
-      var t = (b.textContent || "").trim().replace(/\s+/g, " ");
+      var t = norm(b.textContent);
       if (!t) return;
       if (MENU_GROUP_TITLES.indexOf(t) >= 0) {
-        if (cur && cur.items.length) groups.push(cur);
-        cur = { title: t, items: [] };
+        if (g && g.items.length) groups.push(g);
+        g = { title: t, items: [] };
       } else if (t !== "داشبورد") {
-        if (!cur) { cur = { title: "سایر", items: [] }; groups.push(cur); }
-        var dup = cur.items.some(function (it) { return it.t === t; });
-        if (!dup) cur.items.push({ t: t, el: b });
+        if (!g) { g = { title: "سایر", items: [] }; groups.push(g); }
+        var dup = g.items.some(function (it) { return it.t === t; });
+        if (!dup) g.items.push({ t: t, el: b });
       }
     });
-    if (cur && cur.items.length) groups.push(cur);
+    if (g && g.items.length) groups.push(g);
     return groups.length ? groups : null;
+  }
+
+  /* فهرست برچسب‌های قابل افزودن (منوی واقعی برنامه + اکشن‌های داشبورد) */
+  function buildCatalog() {
+    var labels = [];
+    function add(t) { if (t && labels.indexOf(t) < 0) labels.push(t); }
+    add("داشبورد");
+    DASH_ACTIONS.forEach(function (a) { add(a.label); });
+    var groups = extractAsideMenu() || [];
+    groups.forEach(function (gp) { gp.items.forEach(function (it) { add(it.t); }); });
+    return labels;
   }
 
   function openMenuSheet() {
     var ui = buildSheet("منوی برنامه", true);
     var listWrap = ui.listWrap;
 
-    /* تب‌های باز */
     var tabs = Array.prototype.slice.call(document.querySelectorAll("[class*=rounded-t-lg]"))
-      .map(function (t) { return { t: t.textContent.trim(), el: t }; });
+      .map(function (t) { return { t: norm(t.textContent), el: t }; });
     if (tabs.length > 0) {
       var secT = document.createElement("div");
       secT.className = "zen-ui-menu-group";
@@ -511,7 +745,6 @@
       listWrap.appendChild(secT);
     }
 
-    /* گروه‌های منو (خوانده‌شده از منوی واقعی برنامه) */
     var groups = extractAsideMenu() || [];
     groups.forEach(function (g) {
       var sec = document.createElement("div");
@@ -529,24 +762,35 @@
       listWrap.appendChild(sec);
     });
 
-    /* پانوشت: تغییر طرح */
+    /* پانوشت: تنظیمات پوسته */
     var foot = document.createElement("div");
     foot.className = "zen-ui-menu-group zen-ui-menu-foot";
     var ft = document.createElement("div");
     ft.className = "zen-ui-menu-group-title";
     ft.textContent = "نمایش و طرح";
     foot.appendChild(ft);
+    var fabCfg = jget(K_FAB, {});
+    if (fabCfg.visible === false) {
+      foot.appendChild(menuItemRow("نمایش دکمه شناور ناوبری", "دکمه شناور در همه صفحات", function () {
+        fabCfg.visible = true;
+        jset(K_FAB, fabCfg);
+        ensureFab();
+        showToast("دکمه شناور نمایش داده شد");
+      }));
+    }
+    foot.appendChild(menuItemRow("شخصی‌سازی نوار پایین", "انتخاب و ترتیب گزینه‌ها", function () {
+      openNavCustomizer();
+    }));
     foot.appendChild(menuItemRow("تغییر طرح رابط کاربری", getMode() === "modern" ? "طرح فعلی: مدرن" : "طرح فعلی: کلاسیک", function () {
       window.zenToggleUIMode();
     }));
     listWrap.appendChild(foot);
 
-    /* جستجو */
     if (ui.search) {
       ui.search.addEventListener("input", function () {
-        var q = ui.search.value.trim();
+        var q = norm(ui.search.value);
         Array.prototype.slice.call(listWrap.querySelectorAll(".zen-ui-menu-group")).forEach(function (sec) {
-          var hay = sec.getAttribute("data-search") || "";
+          var hay = norm(sec.getAttribute("data-search") || "");
           var isFoot = sec.className.indexOf("zen-ui-menu-foot") >= 0;
           sec.style.display = (!q || isFoot || hay.indexOf(q) >= 0) ? "" : "none";
         });
@@ -557,48 +801,379 @@
     if (ui.search) setTimeout(function () { try { ui.search.focus(); } catch (e) {} }, 60);
   }
 
-  function openQuickSheet() {
-    var ui = buildSheet("اقدام سریع", false);
-    var defs = [
-      { t: "فاکتور فروش", h: "فروش و خدمات" },
-      { t: "فاکتور خرید", h: "خرید" },
-      { t: "ثبت سریع", h: "ثبت سریع فاکتور فروش" },
-      { t: "اشخاص", h: "تعاریف" },
-      { t: "کالاها", h: "محصولات" }
-    ];
-    defs.forEach(function (d) {
-      ui.listWrap.appendChild(menuItemRow(d.t, d.h, function () {
-        var qb = headerBtnByTitle(d.t);
-        if (qb) { qb.click(); return; }
-        var ab = asideBtnByTitle(d.t);
-        if (ab) ab.click();
-      }));
+  /* ============================================================
+     حالت هوشمند — تشخیص بخش فعلی و پیشنهاد اقدامات زمینه‌ای
+     ============================================================ */
+  var SECTION_NAMES = {
+    dashboard: "داشبورد", sales: "فاکتورهای فروش", buy: "فاکتورهای خرید",
+    goods: "کالاها", persons: "اشخاص", inventory: "انبارداری",
+    checks: "چک‌ها", reports: "گزارش‌ها و دفاتر", reminders: "یادآوری‌ها",
+    login: "صفحه ورود", other: "این بخش"
+  };
+
+  function detectSection() {
+    if (!document.querySelector("header")) return "login";
+    var act = activeTabText();
+    if (act.indexOf("فاکتورهای فروش") >= 0) return "sales";
+    if (act.indexOf("فاکتورهای خرید") >= 0) return "buy";
+    if (act === "کالاها" || act === "کالا") return "goods";
+    if (act === "اشخاص") return "persons";
+    if (act === "داشبورد") return "dashboard";
+    var mt = (mainEl().innerText || "").slice(0, 6000);
+    if (mt.indexOf("دفتر روزنامه") >= 0 || mt.indexOf("تراز آزمایشی") >= 0 || mt.indexOf("دفتر کل") >= 0) return "reports";
+    if (mt.indexOf("وضعیت چک") >= 0 || mt.indexOf("چک‌های دریافتی") >= 0 || mt.indexOf("چک‌های پرداختی") >= 0) return "checks";
+    if (mt.indexOf("کالاهای انبار") >= 0 || mt.indexOf("انبارگردانی") >= 0 || mt.indexOf("گردش انبار") >= 0) return "inventory";
+    if (mt.indexOf("یادآوری") >= 0) return "reminders";
+    return "other";
+  }
+
+  function smartItems() {
+    var sec = detectSection();
+    var items = []; /* {label, hint, run, kind: next|prev|act} */
+    function push(label, hint, run, kind) { items.push({ label: label, hint: hint, run: run, kind: kind || "act" }); }
+    function mainBtn(label, hint, kind) {
+      var b = btnByText(label);
+      if (b) push(label, hint || "در همین صفحه", function () { b.click(); }, kind);
+      return !!b;
+    }
+    function dest(label, hint, kind) {
+      push(label, hint || "پیمایش", function () { runAction(label); }, kind);
+    }
+
+    if (sec === "login") {
+      push("ورود به برنامه", "با حساب پیش‌فرض admin", function () { showToast("نام کاربری و رمز را وارد کنید"); }, "next");
+      return { sec: sec, items: items };
+    }
+
+    if (sec === "dashboard") {
+      push("صدور فاکتور فروش", "مرحله بعد: فروش جدید", function () { runAction("فاکتور فروش"); }, "next");
+      push("ثبت سریع فروش", "سریع‌ترین راه ثبت فروش", function () { runAction("ثبت سریع فروش"); });
+      push("ثبت فاکتور خرید", "خرید جدید", function () { runAction("فاکتور خرید"); });
+      push("دریافت از مشتری", "امور مالی", function () { runAction("دریافت"); });
+      push("پرداخت به فروشنده", "امور مالی", function () { runAction("پرداخت"); });
+      push("ورود کالا به انبار", "انبارداری", function () { runAction("ورود کالا"); });
+      push("کالاها", "مدیریت کالاها", function () { runAction("کالاها"); });
+      push("اشخاص", "مدیریت مشتریان و فروشندگان", function () { runAction("اشخاص"); });
+      return { sec: sec, items: items };
+    }
+
+    if (sec === "sales" || sec === "buy") {
+      mainBtn("جدید", "مرحله بعد: ثبت فاکتور جدید", "next");
+      mainBtn("چاپ", "چاپ فاکتور انتخاب‌شده");
+      mainBtn("خروجی اکسل", "دریافت فایل اکسل");
+      mainBtn("ستون‌ها", "تنظیم ستون‌های جدول");
+      dest("داشبورد", "مرحله قبل", "prev");
+      return { sec: sec, items: items };
+    }
+
+    if (sec === "goods") {
+      mainBtn("جدید", "مرحله بعد: ثبت کالای جدید", "next");
+      mainBtn("ورود از اکسل", "ورود گروهی کالاها");
+      mainBtn("خروجی اکسل", "دریافت فایل اکسل");
+      mainBtn("قالب اکسل", "دانلود قالب ۱۸ ستونه");
+      mainBtn("ستون‌ها", "تنظیم ستون‌های جدول");
+      dest("کالاهای انبار", "موجودی انبار", "act");
+      dest("داشبورد", "مرحله قبل", "prev");
+      return { sec: sec, items: items };
+    }
+
+    if (sec === "persons") {
+      mainBtn("جدید", "مرحله بعد: ثبت شخص جدید", "next");
+      mainBtn("خروجی اکسل", "دریافت فایل اکسل");
+      mainBtn("ستون‌ها", "تنظیم ستون‌های جدول");
+      dest("داشبورد", "مرحله قبل", "prev");
+      return { sec: sec, items: items };
+    }
+
+    /* بخش‌های دیگر: اقدامات واقعیِ همین صفحه + رفتن به داشبورد */
+    var seen = {};
+    var pool = mainEl().querySelectorAll("button");
+    Array.prototype.slice.call(pool).forEach(function (b) {
+      if (items.length >= 6) return;
+      var t = norm(b.textContent);
+      if (!t || t.length > 20 || seen[t]) return;
+      var r = b.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return;
+      seen[t] = 1;
+      var isNavLike = (t === "داشبورد");
+      push(t, "در همین صفحه", function () { b.click(); }, isNavLike ? "prev" : "act");
     });
+    if (sec !== "dashboard") dest("داشبورد", "مرحله قبل", "prev");
+    return { sec: sec, items: items };
+  }
+
+  /* ============================================================
+     دکمه شناور (لوگوی اپ) — درگ + نمایش/عدم نمایش + دو حالت منو
+     ============================================================ */
+  var fab = null;
+  var fabPos = null;
+  var fabDrag = null;
+  var suppressFabClick = false;
+  var FAB_SIZE = 40;
+
+  function getFabCfg() {
+    var c = jget(K_FAB, { visible: true, mode: "smart", items: DASH_ACTIONS.map(function (a) { return a.label; }).concat(["کالاها", "اشخاص"]) });
+    if (typeof c.visible !== "boolean") c.visible = true;
+    if (c.mode !== "smart" && c.mode !== "custom") c.mode = "smart";
+    if (!Array.isArray(c.items)) c.items = [];
+    return c;
+  }
+  function defaultFabPos() {
+    return { x: 34, y: window.innerHeight - 100 };
+  }
+  function clampPos(p) {
+    var m = 26;
+    return {
+      x: Math.min(Math.max(p.x, m), window.innerWidth - m),
+      y: Math.min(Math.max(p.y, m), window.innerHeight - m)
+    };
+  }
+  function applyFabPos() {
+    if (!fab || !fabPos) return;
+    fab.style.left = (fabPos.x - FAB_SIZE / 2) + "px";
+    fab.style.top = (fabPos.y - FAB_SIZE / 2) + "px";
+    fab.style.insetInlineStart = "auto";
+    fab.style.bottom = "auto";
+    fab.style.right = "auto";
+  }
+
+  function ensureFab() {
+    if (!document.body) return;
+    var cfg = getFabCfg();
+    if (cfg.visible === false) {
+      if (fab && fab.isConnected) fab.remove();
+      return;
+    }
+    if (fab && fab.isConnected) return;
+    fab = document.createElement("button");
+    fab.type = "button";
+    fab.id = "zen-fab";
+    fab.title = "ناوبری سریع";
+    fab.setAttribute("aria-label", "ناوبری سریع");
+    var logo = document.createElement("span");
+    logo.className = "zen-fab-logo";
+    logo.textContent = "ح";
+    fab.appendChild(logo);
+
+    /* درگ با Pointer Events — حرکت > ۶px = جابه‌جایی، کمتر = باز کردن منو */
+    fab.addEventListener("pointerdown", function (e) {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      fabDrag = { sx: e.clientX, sy: e.clientY, ox: fabPos.x, oy: fabPos.y, moved: false };
+      try { fab.setPointerCapture(e.pointerId); } catch (err) {}
+      e.preventDefault();
+    });
+    fab.addEventListener("pointermove", function (e) {
+      if (!fabDrag) return;
+      var dx = e.clientX - fabDrag.sx;
+      var dy = e.clientY - fabDrag.sy;
+      if (!fabDrag.moved && Math.sqrt(dx * dx + dy * dy) > 6) {
+        fabDrag.moved = true;
+        fab.classList.add("zen-fab-drag");
+      }
+      if (fabDrag.moved) {
+        fabPos = clampPos({ x: fabDrag.ox + dx, y: fabDrag.oy + dy });
+        applyFabPos();
+        e.preventDefault();
+      }
+    });
+    function endDrag(e) {
+      if (!fabDrag) return;
+      if (fabDrag.moved) {
+        jset(K_FAB_POS, fabPos);
+      } else {
+        suppressFabClick = true;
+        setTimeout(function () { suppressFabClick = false; }, 80);
+        openFabMenu();
+      }
+      fab.classList.remove("zen-fab-drag");
+      fabDrag = null;
+    }
+    fab.addEventListener("pointerup", endDrag);
+    fab.addEventListener("pointercancel", function () {
+      fab.classList.remove("zen-fab-drag");
+      fabDrag = null;
+    });
+    fab.addEventListener("click", function (e) {
+      if (suppressFabClick) { e.preventDefault(); e.stopPropagation(); return; }
+    });
+
+    document.body.appendChild(fab);
+    fabPos = clampPos(jget(K_FAB_POS, defaultFabPos()));
+    applyFabPos();
+  }
+
+  window.addEventListener("resize", function () {
+    if (fabPos) { fabPos = clampPos(fabPos); applyFabPos(); }
+  });
+
+  /* منوی دکمه شناور: هوشمند / شخصی */
+  function openFabMenu() {
+    closeAllSheets();
+    var cfg = getFabCfg();
+    var ui = buildSheet("ناوبری سریع", false);
+
+    /* سوییچ دو حالت */
+    var tabs = document.createElement("div");
+    tabs.className = "zen-ui-mode-tabs";
+    var bSmart = document.createElement("button");
+    bSmart.type = "button";
+    bSmart.className = "zen-ui-mode-tab" + (cfg.mode === "smart" ? " zen-ui-mode-tab-active" : "");
+    bSmart.textContent = "هوشمند";
+    var bCustom = document.createElement("button");
+    bCustom.type = "button";
+    bCustom.className = "zen-ui-mode-tab" + (cfg.mode === "custom" ? " zen-ui-mode-tab-active" : "");
+    bCustom.textContent = "گزینه‌های من";
+    bSmart.addEventListener("click", function () {
+      cfg.mode = "smart"; jset(K_FAB, cfg);
+      bSmart.classList.add("zen-ui-mode-tab-active");
+      bCustom.classList.remove("zen-ui-mode-tab-active");
+      renderList();
+    });
+    bCustom.addEventListener("click", function () {
+      cfg.mode = "custom"; jset(K_FAB, cfg);
+      bCustom.classList.add("zen-ui-mode-tab-active");
+      bSmart.classList.remove("zen-ui-mode-tab-active");
+      renderList();
+    });
+    tabs.appendChild(bSmart);
+    tabs.appendChild(bCustom);
+    ui.sheet.appendChild(tabs);
+
+    var listWrap2 = document.createElement("div");
+    listWrap2.className = "zen-ui-menu-list";
+    ui.sheet.appendChild(listWrap2);
+
+    function renderList() {
+      while (listWrap2.firstChild) listWrap2.removeChild(listWrap2.firstChild);
+      if (cfg.mode === "smart") {
+        var sm = smartItems();
+        var sub = document.createElement("div");
+        sub.className = "zen-ui-menu-hint";
+        sub.textContent = "پیشنهاد متناسب با بخش فعلی: " + (SECTION_NAMES[sm.sec] || sm.sec);
+        listWrap2.appendChild(sub);
+        if (!sm.items.length) {
+          listWrap2.appendChild(menuItemRow("اقدامی در این بخش یافت نشد", "از منوی کامل استفاده کنید", function () { openMenuSheet(); }));
+        }
+        sm.items.forEach(function (it) {
+          var cls = it.kind === "next" ? "zen-row-next" : (it.kind === "prev" ? "zen-row-prev" : "");
+          listWrap2.appendChild(menuItemRow(it.label, it.hint, it.run, cls));
+        });
+      } else {
+        if (!cfg.items.length) {
+          var hint = document.createElement("div");
+          hint.className = "zen-ui-menu-hint";
+          hint.textContent = "هنوز گزینه‌ای اضافه نکرده‌اید — از «شخصی‌سازی» گزینه اضافه کنید.";
+          listWrap2.appendChild(hint);
+        }
+        cfg.items.forEach(function (label) {
+          var isDash = DASH_ACTIONS.some(function (a) { return a.label === label; });
+          listWrap2.appendChild(menuItemRow(label, isDash ? "اکشن داشبورد" : "پیمایش", function () { runAction(label); }));
+        });
+      }
+    }
+    renderList();
+
+    /* پانوشت */
+    var foot = document.createElement("div");
+    foot.className = "zen-ui-menu-group zen-ui-menu-foot";
+    foot.appendChild(menuItemRow("شخصی‌سازی گزینه‌ها", "افزودن، حذف و ترتیب", function () {
+      openFabCustomizer(cfg);
+    }));
+    foot.appendChild(menuItemRow("مخفی کردن دکمه شناور", "نمایش مجدد از منوی «بیشتر»", function () {
+      cfg.visible = false;
+      jset(K_FAB, cfg);
+      if (fab && fab.isConnected) fab.remove();
+      showToast("دکمه شناور مخفی شد — از منوی «بیشتر» می‌توانید نمایشش دهید");
+    }));
+    foot.appendChild(menuItemRow("تغییر طرح رابط کاربری", getMode() === "modern" ? "طرح فعلی: مدرن" : "طرح فعلی: کلاسیک", function () {
+      window.zenToggleUIMode();
+    }));
+    ui.sheet.appendChild(foot);
+
     document.body.appendChild(ui.ov);
   }
 
-  /* ---------- هدر سبک: پنهان‌سازی عناصر اضافی (فقط مدرن) ---------- */
-  function slimHeader() {
-    var h = document.querySelector("header");
-    if (!h) return;
-    var btns = h.querySelectorAll("button");
-    Array.prototype.slice.call(btns).forEach(function (b) {
-      var t = b.title || b.textContent.trim();
-      if (QUICK_TITLES.indexOf(t) >= 0) b.classList.add("zen-hide-ui");
-    });
-    /* همبرگر: اولین دکمه بدون متن و عنوان */
-    var first = h.querySelector("button");
-    if (first && !first.textContent.trim() && !(first.title || first.getAttribute("aria-label"))) {
-      first.classList.add("zen-hide-ui");
+  /* شخصی‌سازی گزینه‌های دکمه شناور (حالت شخصی) */
+  function openFabCustomizer(cfg) {
+    closeAllSheets();
+    var ui = buildSheet("گزینه‌های دکمه شناور", false);
+    var hint = document.createElement("div");
+    hint.className = "zen-ui-menu-hint";
+    hint.textContent = "این گزینه‌ها در حالت «گزینه‌های من» نمایش داده می‌شوند. با فلش‌ها ترتیب را عوض کنید.";
+    ui.sheet.appendChild(hint);
+
+    var catalog = buildCatalog();
+    var list = cfg.items.slice();
+
+    function commit() {
+      cfg.items = list;
+      jset(K_FAB, cfg);
     }
-    /* ردیف تب‌های افقی */
-    var tabRow = h.querySelector("[class*=overflow-x-auto]");
-    if (tabRow) tabRow.classList.add("zen-hide-ui");
+
+    function row(label) {
+      var r = document.createElement("div");
+      r.className = "zen-cfg-row";
+      var chk = document.createElement("input");
+      chk.type = "checkbox";
+      chk.checked = list.indexOf(label) >= 0;
+      chk.addEventListener("change", function () {
+        if (chk.checked) list.push(label);
+        else list = list.filter(function (l) { return l !== label; });
+        commit();
+      });
+      var lab = document.createElement("span");
+      lab.className = "zen-cfg-label";
+      lab.textContent = label;
+      r.appendChild(chk);
+      r.appendChild(lab);
+      var act = document.createElement("span");
+      act.className = "zen-cfg-actions";
+      var up = document.createElement("button");
+      up.type = "button";
+      up.className = "zen-cfg-arrow";
+      up.appendChild(svgIcon(ICONS.up[0]()));
+      up.querySelector("svg").setAttribute("width", "14");
+      up.querySelector("svg").setAttribute("height", "14");
+      up.addEventListener("click", function () {
+        var i = list.indexOf(label);
+        if (i > 0) { list.splice(i - 1, 0, list.splice(i, 1)[0]); commit(); }
+      });
+      var dn = document.createElement("button");
+      dn.type = "button";
+      dn.className = "zen-cfg-arrow";
+      dn.appendChild(svgIcon(ICONS.down[0]()));
+      dn.querySelector("svg").setAttribute("width", "14");
+      dn.querySelector("svg").setAttribute("height", "14");
+      dn.addEventListener("click", function () {
+        var i = list.indexOf(label);
+        if (i >= 0 && i < list.length - 1) { list.splice(i + 1, 0, list.splice(i, 1)[0]); commit(); }
+      });
+      act.appendChild(up);
+      act.appendChild(dn);
+      r.appendChild(act);
+      return r;
+    }
+
+    catalog.forEach(function (label) { ui.listWrap.appendChild(row(label)); });
+
+    document.body.appendChild(ui.ov);
   }
 
-  /* ---------- سلسله‌مراتب داشبورد: کارت‌های شاخص ---------- */
-  function restyleDashboard() {
+  /* ============================================================
+     داشبورد: دسترسی سریع — همیشه اولین پنل + شخصی‌سازی
+     ============================================================ */
+  function getQaCfg() {
+    var c = jget(K_QA, { hidden: [], extra: [] });
+    if (!Array.isArray(c.hidden)) c.hidden = [];
+    if (!Array.isArray(c.extra)) c.extra = [];
+    return c;
+  }
+
+  function enhanceDashboard() {
     if (!document.documentElement.classList.contains("zen-modern")) return;
+    if (!document.querySelector("header")) return;
+
+    /* کارت‌های آمار (مطابق قبل) */
     var grids = document.querySelectorAll("main .grid.grid-cols-2");
     Array.prototype.slice.call(grids).forEach(function (g) {
       if (g.children.length < 4) return;
@@ -610,19 +1185,209 @@
         else c.classList.add("zen-mini");
       });
     });
+
+    /* پنل دسترسی سریع */
+    var titles = document.querySelectorAll("main div");
+    var qaTitle = null;
+    for (var i = 0; i < titles.length; i++) {
+      if (titles[i].childElementCount === 0 && norm(titles[i].textContent) === "دسترسی سریع") { qaTitle = titles[i]; break; }
+    }
+    if (!qaTitle) return;
+    var panel = qaTitle.closest('[data-slot="card"]') || qaTitle.parentElement;
+    if (!panel || !(panel instanceof HTMLElement)) return;
+
+    /* ۱) همیشه اولین پنل داشبورد */
+    var statsGrid = document.querySelector("main .grid.grid-cols-2");
+    if (statsGrid && statsGrid.parentElement && statsGrid.parentElement.contains(panel)) {
+      var cont = statsGrid.parentElement;
+      if (cont.firstElementChild !== panel) cont.insertBefore(panel, cont.firstChild);
+    } else {
+      var pg = panel.parentElement;
+      if (pg && pg.firstElementChild !== panel) pg.insertBefore(panel, pg.firstChild);
+    }
+    panel.classList.add("zen-qa-panel");
+    if (panel.style.order && panel.style.order !== "0") panel.style.order = "";
+
+    /* ۲) دکمه شخصی‌سازی */
+    if (!panel.querySelector(".zen-qa-gear")) {
+      var gear = document.createElement("button");
+      gear.type = "button";
+      gear.className = "zen-qa-gear";
+      gear.title = "شخصی‌سازی دسترسی سریع";
+      gear.setAttribute("aria-label", "شخصی‌سازی دسترسی سریع");
+      gear.appendChild(svgIcon(ICONS.gear[0](), []));
+      gear.querySelector("svg").setAttribute("width", "15");
+      gear.querySelector("svg").setAttribute("height", "15");
+      gear.addEventListener("click", function () { openQaCustomizer(); });
+      panel.appendChild(gear);
+    }
+
+    /* ۳) اعمال پنهان/نمایش + گزینه‌های اضافه */
+    var cfg = getQaCfg();
+    var inner = panel.querySelectorAll("button");
+    Array.prototype.slice.call(inner).forEach(function (b) {
+      if (b.classList.contains("zen-qa-gear") || b.getAttribute("data-zen-qa-extra")) return;
+      b.setAttribute("data-zen-qa-label", norm(b.textContent));
+      var hidden = cfg.hidden.indexOf(norm(b.textContent)) >= 0;
+      b.style.display = hidden ? "none" : "";
+    });
+    Array.prototype.slice.call(panel.querySelectorAll("[data-zen-qa-extra]")).forEach(function (b) { b.remove(); });
+    if (cfg.extra.length) {
+      var grid = qaTitle.nextElementSibling;
+      var target = (grid && grid.tagName === "DIV" && grid.className.indexOf("grid") >= 0) ? grid : panel;
+      cfg.extra.forEach(function (label) {
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = "flex items-center gap-2 rounded-lg border px-3 py-2.5 text-sm hover:bg-muted transition-colors text-right";
+        b.setAttribute("data-zen-qa-extra", label);
+        var ic = document.createElement("span");
+        ic.className = "text-lg";
+        ic.textContent = "✦";
+        b.appendChild(ic);
+        var sp = document.createElement("span");
+        sp.textContent = " " + label;
+        b.appendChild(sp);
+        b.addEventListener("click", function () { runAction(label); });
+        target.appendChild(b);
+      });
+    }
   }
 
-  /* ---------- ناظر DOM: ورود به برنامه → تزریق دکمه ---------- */
+  /* شخصی‌سازی پنل دسترسی سریع داشبورد */
+  function openQaCustomizer() {
+    closeAllSheets();
+    var cfg = getQaCfg();
+    var ui = buildSheet("دسترسی سریع داشبورد", false);
+    var hint = document.createElement("div");
+    hint.className = "zen-ui-menu-hint";
+    hint.textContent = "تیک = نمایش. گزینه‌های اضافه از منوی برنامه هم می‌توانید اضافه کنید.";
+    ui.sheet.appendChild(hint);
+
+    /* گزینه‌های فعلی پنل */
+    var current = [];
+    var panel = document.querySelector(".zen-qa-panel");
+    if (panel) {
+      Array.prototype.slice.call(panel.querySelectorAll("button")).forEach(function (b) {
+        if (b.classList.contains("zen-qa-gear") || b.getAttribute("data-zen-qa-extra")) return;
+        var l = norm(b.textContent);
+        if (l && current.indexOf(l) < 0) current.push(l);
+      });
+    }
+
+    function mkRow(label, checked, onToggle, withArrows, listRef) {
+      var r = document.createElement("div");
+      r.className = "zen-cfg-row";
+      var chk = document.createElement("input");
+      chk.type = "checkbox";
+      chk.checked = checked;
+      chk.addEventListener("change", function () { onToggle(chk.checked); });
+      var lab = document.createElement("span");
+      lab.className = "zen-cfg-label";
+      lab.textContent = label;
+      r.appendChild(chk);
+      r.appendChild(lab);
+      if (withArrows && listRef) {
+        var act = document.createElement("span");
+        act.className = "zen-cfg-actions";
+        var up = document.createElement("button");
+        up.type = "button";
+        up.className = "zen-cfg-arrow";
+        up.appendChild(svgIcon(ICONS.up[0]()));
+        up.querySelector("svg").setAttribute("width", "14");
+        up.querySelector("svg").setAttribute("height", "14");
+        up.addEventListener("click", function () {
+          var i = listRef.indexOf(label);
+          if (i > 0) { listRef.splice(i - 1, 0, listRef.splice(i, 1)[0]); commit(); }
+        });
+        var dn = document.createElement("button");
+        dn.type = "button";
+        dn.className = "zen-cfg-arrow";
+        dn.appendChild(svgIcon(ICONS.down[0]()));
+        dn.querySelector("svg").setAttribute("width", "14");
+        dn.querySelector("svg").setAttribute("height", "14");
+        dn.addEventListener("click", function () {
+          var i = listRef.indexOf(label);
+          if (i >= 0 && i < listRef.length - 1) { listRef.splice(i + 1, 0, listRef.splice(i, 1)[0]); commit(); }
+        });
+        act.appendChild(up);
+        act.appendChild(dn);
+        r.appendChild(act);
+      }
+      return r;
+    }
+
+    var groups = document.createElement("div");
+    groups.className = "zen-ui-menu-group";
+    var gt1 = document.createElement("div");
+    gt1.className = "zen-ui-menu-group-title";
+    gt1.textContent = "گزینه‌های فعلی";
+    groups.appendChild(gt1);
+    current.forEach(function (label) {
+      groups.appendChild(mkRow(label, cfg.hidden.indexOf(label) < 0, function (on) {
+        cfg.hidden = cfg.hidden.filter(function (l) { return l !== label; });
+        if (!on) cfg.hidden.push(label);
+        commit();
+      }, false, null));
+    });
+    ui.listWrap.appendChild(groups);
+
+    /* افزودن از منوی برنامه */
+    var catalog = buildCatalog().filter(function (l) {
+      return current.indexOf(l) < 0 && DASH_ACTIONS.every(function (a) { return a.label !== l; }) ? true : (current.indexOf(l) < 0 && !DASH_ACTIONS.some(function (a) { return a.label === l; }));
+    });
+    var add = document.createElement("div");
+    add.className = "zen-ui-menu-group";
+    var gt2 = document.createElement("div");
+    gt2.className = "zen-ui-menu-group-title";
+    gt2.textContent = "افزودن از منوی برنامه";
+    add.appendChild(gt2);
+    catalog.forEach(function (label) {
+      add.appendChild(mkRow(label, cfg.extra.indexOf(label) >= 0, function (on) {
+        cfg.extra = cfg.extra.filter(function (l) { return l !== label; });
+        if (on) cfg.extra.push(label);
+        commit();
+      }, true, cfg.extra));
+    });
+    ui.listWrap.appendChild(add);
+
+    function commit() {
+      jset(K_QA, cfg);
+      enhanceDashboard();
+    }
+
+    document.body.appendChild(ui.ov);
+  }
+
+  /* ---------- هدر سبک: پنهان‌سازی عناصر اضافی (فقط مدرن) ---------- */
+  function slimHeader() {
+    if (!document.documentElement.classList.contains("zen-modern")) return;
+    var h = document.querySelector("header");
+    if (!h) return;
+    var btns = h.querySelectorAll("button");
+    Array.prototype.slice.call(btns).forEach(function (b) {
+      var t = b.title || b.textContent.trim();
+      if (QUICK_TITLES.indexOf(t) >= 0) b.classList.add("zen-hide-ui");
+    });
+    var first = h.querySelector("button");
+    if (first && !first.textContent.trim() && !(first.title || first.getAttribute("aria-label"))) {
+      first.classList.add("zen-hide-ui");
+    }
+    var tabRow = h.querySelector("[class*=overflow-x-auto]");
+    if (tabRow) tabRow.classList.add("zen-hide-ui");
+  }
+
+  /* ---------- ناظر DOM ---------- */
   var mo = new MutationObserver(function () {
     ensureHeaderButton();
     slimHeader();
     ensureBottomNav();
-    restyleDashboard();
+    enhanceDashboard();
   });
   function start() {
     ensureHeaderButton();
     slimHeader();
     ensureBottomNav();
+    enhanceDashboard();
     mo.observe(document.documentElement, { childList: true, subtree: true });
   }
   if (document.readyState === "loading") {

@@ -400,6 +400,22 @@ html.zen-modern [data-slot="dialog-content"]{margin-bottom:0}
   padding:6px 6px calc(6px + env(safe-area-inset-bottom,0px));
 }
 html.zen-modern #zen-bottom-nav{display:flex}
+.zen-nav-edit{
+  position:absolute;
+  inset-inline-start:6px;
+  bottom:calc(100% - 16px);
+  width:22px;height:22px;
+  border-radius:50%;
+  border:1px solid #e4e8ef;
+  background:#ffffff;
+  color:#5d6b7e;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  cursor:pointer;
+  opacity:.75;
+}
+.zen-nav-edit:hover{opacity:1;color:#2563eb}
 .zen-nav-item{
   flex:1;
   display:flex;
@@ -425,26 +441,42 @@ html.zen-modern #zen-bottom-nav{display:flex}
   background:#eaf0f9;
 }
 
-/* ---------- دکمه اقدام سریع (FAB) ---------- */
+/* ---------- دکمه شناور ناوبری (FAB) — دایره‌ای کوچک با لوگوی اپ، قابل درگ ---------- */
 #zen-fab{
   display:none;
   position:fixed;
-  bottom:calc(78px + env(safe-area-inset-bottom,0px));
-  inset-inline-start:14px;
-  z-index:41;
-  width:54px;height:54px;
-  border-radius:18px;
+  z-index:210000; /* بالاتر از همه لایه‌های برنامه — هرگز پوشیده نمی‌شود */
+  width:40px;height:40px;
+  border-radius:50%;
   border:0;
   cursor:pointer;
   align-items:center;
   justify-content:center;
   background:#2563eb;
   color:#ffffff;
-  box-shadow:0 8px 24px rgba(37,99,235,.38);
+  box-shadow:0 4px 14px rgba(37,99,235,.45), 0 0 0 2px rgba(255,255,255,.55);
   transition:transform .12s ease, box-shadow .15s ease;
+  touch-action:none;
+  -webkit-user-select:none;
+  user-select:none;
 }
 html.zen-modern #zen-fab{display:flex}
 #zen-fab:active{transform:scale(.94)}
+.zen-fab-logo{
+  font-weight:800;
+  font-size:19px;
+  line-height:1;
+  pointer-events:none;
+  padding-bottom:2px;
+}
+#zen-fab.zen-fab-drag{
+  transition:none;
+  transform:scale(1.12);
+  box-shadow:0 10px 26px rgba(37,99,235,.55), 0 0 0 2px rgba(255,255,255,.7);
+  cursor:grabbing;
+  opacity:.92;
+}
+body.zen-fab-dragging, body.zen-fab-dragging *{cursor:grabbing !important}
 
 /* ---------- برگه منو / اقدام سریع ---------- */
 .zen-ui-menu-overlay{align-items:flex-end}
@@ -533,3 +565,119 @@ html.zen-modern main [data-slot="card"]{
   border-inline-start-color:var(--border)!important;
   border-inline-end-color:var(--border)!important;
 }
+
+/* ---------- سوییچ دو حالت منوی شناور (هوشمند / گزینه‌های من) ---------- */
+.zen-ui-mode-tabs{
+  display:flex;
+  gap:4px;
+  background:#eef1f6;
+  border-radius:12px;
+  padding:4px;
+  margin:10px 0 8px;
+}
+.zen-ui-mode-tab{
+  flex:1;
+  border:0;
+  background:transparent;
+  color:#5d6b7e;
+  font:inherit;
+  font-size:13px;
+  font-weight:600;
+  padding:7px 10px;
+  border-radius:9px;
+  cursor:pointer;
+  transition:background .15s ease, color .15s ease;
+}
+.zen-ui-mode-tab-active{
+  background:#ffffff;
+  color:#2563eb;
+  box-shadow:0 1px 4px rgba(16,24,40,.12);
+}
+
+/* ---------- راهنما و ردیف‌های هوشمند ---------- */
+.zen-ui-menu-hint{
+  font-size:11.5px;
+  color:#66758a;
+  background:#f4f6f9;
+  border-radius:9px;
+  padding:7px 10px;
+  margin-bottom:8px;
+  line-height:1.7;
+}
+.zen-ui-menu-item.zen-row-next{
+  background:#eaf0f9;
+  border:1px solid #c9d9f2;
+  color:#1d4ed8;
+  font-weight:700;
+}
+.zen-ui-menu-item.zen-row-prev{
+  color:#5d6b7e;
+  background:#f7f8fa;
+}
+
+/* ---------- ردیف‌های شخصی‌سازی (چک‌باکس + فلش) ---------- */
+.zen-cfg-row{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  padding:7px 4px;
+  border-bottom:1px solid #f0f2f6;
+}
+.zen-cfg-row:last-child{border-bottom:0}
+.zen-cfg-row input[type="checkbox"]{
+  width:17px;height:17px;
+  accent-color:#2563eb;
+  cursor:pointer;
+  flex:none;
+}
+.zen-cfg-label{
+  flex:1;
+  font-size:13.5px;
+  color:#1d2939;
+  text-align:start;
+}
+.zen-cfg-actions{display:flex;gap:4px}
+.zen-cfg-arrow{
+  width:26px;height:26px;
+  border-radius:8px;
+  border:1px solid #e4e8ef;
+  background:#ffffff;
+  color:#5d6b7e;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  cursor:pointer;
+}
+.zen-cfg-arrow:hover{color:#2563eb;border-color:#c9d9f2}
+.zen-cfg-locked{opacity:.55}
+.zen-cfg-reset{
+  margin-top:10px;
+  width:100%;
+  justify-content:center;
+}
+
+/* ---------- پنل دسترسی سریع داشبورد (اولین پنل + قابل شخصی‌سازی) ---------- */
+.zen-qa-panel{
+  position:relative;
+  order:-1;
+}
+.zen-qa-panel > div:nth-of-type(2){
+  display:grid !important;
+  grid-template-columns:repeat(auto-fill,minmax(150px,1fr)) !important;
+}
+.zen-qa-gear{
+  position:absolute;
+  top:12px;
+  inset-inline-end:12px;
+  width:26px;height:26px;
+  border-radius:8px;
+  border:1px solid #e4e8ef;
+  background:#ffffff;
+  color:#5d6b7e;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  cursor:pointer;
+  z-index:2;
+}
+.zen-qa-gear:hover{color:#2563eb;border-color:#c9d9f2}
