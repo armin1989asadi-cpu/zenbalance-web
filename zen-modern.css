@@ -1,0 +1,535 @@
+/* ============================================================
+   Zenbalance — «طرح مدرن» (Modern Minimal UI)
+   حالت نمایش دوم برنامه؛ طرح کلاسیک دست‌نخورده باقی می‌ماند.
+   فعال‌سازی: کلاس zen-modern روی تگ html (ذخیره در localStorage)
+   الهام گرفته از: Material 3 (نشانه‌گذاری قرصی/خطی ناوبری، سطوح
+   تُنال، بدون سایه سنگین)، اصول مینیمالیسم NN/g (فضای سفید، سلسله
+   مراتب با اندازه و رنگ، یک رنگ تأکید)، و الگوی کارت‌محور اپ‌های
+   مالی موبایلی (Wave / Zoho Books).
+   ============================================================ */
+
+/* ---------- ۱) توکن‌های تم روشن مینیمال ---------- */
+html.zen-modern{
+  color-scheme:light;
+  --radius:.65rem;
+  --background:#f4f6f9;
+  --foreground:#101828;
+  --card:#ffffff;
+  --card-foreground:#101828;
+  --popover:#ffffff;
+  --popover-foreground:#101828;
+  --primary:#2563eb;
+  --primary-foreground:#ffffff;
+  --secondary:#475567;
+  --secondary-foreground:#ffffff;
+  --muted:#eef1f5;
+  --muted-foreground:#5d6b7e;
+  --accent:#eaf0f9;
+  --accent-foreground:#101828;
+  --destructive:#dc2626;
+  --destructive-foreground:#ffffff;
+  --border:#e4e8ef;
+  --input:#dbe1ea;
+  --ring:#2563eb;
+  --chart-1:#2563eb;
+  --chart-2:#059669;
+  --chart-3:#d97706;
+  --chart-4:#dc2626;
+  --chart-5:#7c3aed;
+  --sidebar:#ffffff;
+  --sidebar-foreground:#1d2939;
+  --sidebar-primary:#2563eb;
+  --sidebar-primary-foreground:#ffffff;
+  --sidebar-accent:#eef2f8;
+  --sidebar-accent-foreground:#101828;
+  --sidebar-border:#e4e8ef;
+  --sidebar-ring:#2563eb;
+}
+
+/* ---------- ۲) هدر: شفاف مات + خط مویی، بدون سایه سنگین ---------- */
+html.zen-modern header{
+  background:color-mix(in srgb, var(--card) 86%, transparent);
+  -webkit-backdrop-filter:blur(12px);
+  backdrop-filter:blur(12px);
+  box-shadow:none !important;
+  border-bottom:1px solid var(--border);
+}
+
+/* ---------- ۳) تب‌ها: نشانگر خطی زیر تب فعال (M3) ---------- */
+html.zen-modern header .rounded-t-lg{
+  border-radius:10px 10px 0 0;
+  margin-top:8px;
+  padding:7px 16px;
+  font-size:12px;
+  color:var(--muted-foreground);
+  transition:color .15s ease, background .15s ease;
+}
+html.zen-modern header .rounded-t-lg:hover{
+  color:var(--foreground);
+  background:var(--accent);
+}
+html.zen-modern header .rounded-t-lg.bg-background{
+  background:transparent !important;
+  box-shadow:none !important;
+  color:var(--primary);
+  font-weight:700;
+  position:relative;
+}
+html.zen-modern header .rounded-t-lg.bg-background::after{
+  content:"";
+  position:absolute;
+  inset-inline:12px;
+  bottom:-1px;
+  height:3px;
+  border-radius:99px;
+  background:var(--primary);
+}
+
+/* ---------- ۴) حاشیه‌های مویی پیش‌فرض (جای currentColor تیره) ---------- */
+:where(html.zen-modern) table tr,
+:where(html.zen-modern) hr,
+:where(html.zen-modern) .border,
+:where(html.zen-modern) .border-t,
+:where(html.zen-modern) .border-b,
+:where(html.zen-modern) .border-s,
+:where(html.zen-modern) .border-e,
+:where(html.zen-modern) .divide-y > :not(:last-child),
+:where(html.zen-modern) .divide-x > :not(:last-child){
+  border-color:var(--border);
+}
+:where(html.zen-modern) aside{
+  border-inline-end:1px solid var(--border);
+}
+
+/* ---------- ۵) کارت‌ها و پنجره‌ها: عمق نرم ---------- */
+html.zen-modern [data-slot="card"]{
+  border-color:var(--border);
+  box-shadow:0 1px 2px rgba(16,24,40,.05), 0 1px 3px rgba(16,24,40,.04);
+}
+html.zen-modern [data-slot="dialog-content"],
+html.zen-modern [data-slot="alert-dialog-content"]{
+  border-radius:calc(var(--radius) + 6px);
+  border-color:var(--border);
+  box-shadow:0 12px 40px rgba(16,24,40,.16);
+}
+html.zen-modern [data-slot="dialog-overlay"],
+html.zen-modern [data-slot="alert-dialog-overlay"]{
+  background:rgba(15,23,42,.32) !important;
+  -webkit-backdrop-filter:blur(3px);
+  backdrop-filter:blur(3px);
+}
+html.zen-modern [data-slot="popover-content"],
+html.zen-modern [data-slot="select-content"]{
+  border-color:var(--border);
+  box-shadow:0 8px 30px rgba(16,24,40,.12);
+}
+
+/* ---------- ۶) دکمه‌ها: هموار و صریح ---------- */
+html.zen-modern [data-slot="button"]{
+  border-radius:calc(var(--radius) - 2px);
+  font-weight:600;
+}
+html.zen-modern [data-slot="button"].bg-primary,
+html.zen-modern [data-slot="button"].bg-destructive{
+  box-shadow:none;
+}
+html.zen-modern [data-slot="button"].bg-primary:hover{
+  background:color-mix(in srgb, var(--primary) 90%, #000);
+}
+
+/* ---------- ۷) فیلدهای ورودی: پرشده، مرزless تا فوکوس ---------- */
+html.zen-modern [data-slot="input"],
+html.zen-modern [data-slot="textarea"],
+html.zen-modern [data-slot="select-trigger"]{
+  background:#f2f4f8;
+  border-color:transparent;
+  border-radius:calc(var(--radius) - 2px);
+  transition:background .15s ease, border-color .15s ease, box-shadow .15s ease;
+}
+html.zen-modern [data-slot="input"]:focus-visible,
+html.zen-modern [data-slot="textarea"]:focus-visible,
+html.zen-modern [data-slot="select-trigger"]:focus-visible{
+  background:#ffffff;
+  border-color:var(--ring);
+  box-shadow:0 0 0 3px color-mix(in srgb, var(--ring) 22%, transparent);
+}
+
+/* ---------- ۸) جداول: اعداد هم‌عرض، سرستون آرام ---------- */
+html.zen-modern table{
+  font-variant-numeric:tabular-nums;
+}
+html.zen-modern thead{
+  background:color-mix(in srgb, var(--muted) 55%, #ffffff);
+}
+html.zen-modern thead th{
+  color:var(--muted-foreground);
+  font-weight:600;
+  font-size:11.5px;
+  border-bottom:1px solid var(--border);
+}
+html.zen-modern tbody tr:hover{
+  background:var(--accent);
+}
+
+/* ---------- ۹) اسکرول‌بار نازک ---------- */
+html.zen-modern ::-webkit-scrollbar{width:8px;height:8px}
+html.zen-modern ::-webkit-scrollbar-thumb{background:#c7cfda;border-radius:8px}
+html.zen-modern ::-webkit-scrollbar-track{background:transparent}
+html.zen-modern ::-webkit-scrollbar-corner{background:transparent}
+
+/* ---------- ۱۰) اعلان‌ها (sonner) ---------- */
+html.zen-modern [data-sonner-toast]{
+  border-radius:14px;
+  border:1px solid var(--border);
+  box-shadow:0 8px 30px rgba(16,24,40,.12);
+}
+
+/* ============================================================
+   اجزای رابط «انتخاب طرح» — با هر دو تم سازگار است
+   (رنگ‌ها از توکن‌های فعال با مقدار جایگزین امن)
+   ============================================================ */
+.zen-ui-header-btn{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  width:32px;height:32px;
+  border-radius:9px;
+  color:inherit;
+  background:transparent;
+  border:0;
+  cursor:pointer;
+  flex:none;
+  transition:background .15s ease;
+}
+.zen-ui-header-btn:hover{background:var(--sidebar-accent,rgba(128,128,128,.18))}
+.zen-ui-header-btn svg{display:block}
+
+.zen-ui-pop{
+  position:fixed;
+  z-index:100000;
+  min-width:240px;
+  padding:10px;
+  border-radius:14px;
+  background:var(--card,#fff);
+  color:var(--card-foreground,#111);
+  border:1px solid var(--border,#e2e5ea);
+  box-shadow:0 12px 40px rgba(16,24,40,.18);
+}
+.zen-ui-pop-title{
+  font-size:11px;
+  color:var(--muted-foreground,#666);
+  padding:2px 6px 8px;
+  font-weight:600;
+}
+
+.zen-ui-opt{
+  display:block;
+  width:100%;
+  text-align:right;
+  padding:10px 12px;
+  border-radius:12px;
+  border:1px solid var(--border,#e2e5ea);
+  background:var(--card,#fff);
+  color:inherit;
+  cursor:pointer;
+  transition:border-color .15s ease, background .15s ease, box-shadow .15s ease;
+}
+.zen-ui-opt + .zen-ui-opt{margin-top:8px}
+.zen-ui-opt:hover{background:var(--accent,#f1f4f8)}
+.zen-ui-opt-active{
+  border-color:var(--primary,#2563eb);
+  box-shadow:0 0 0 1px var(--primary,#2563eb);
+}
+.zen-ui-opt-body{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  font-size:13px;
+  font-weight:600;
+}
+.zen-ui-opt-hint{
+  display:block;
+  font-size:10.5px;
+  font-weight:400;
+  color:var(--muted-foreground,#667);
+  margin-top:3px;
+}
+.zen-ui-opt-check{
+  margin-inline-start:auto;
+  color:var(--primary,#2563eb);
+  flex:none;
+}
+
+/* پیش‌نمایش کوچک دو طرح */
+.zen-ui-preview{
+  width:44px;height:32px;
+  border-radius:7px;
+  flex:none;
+  border:1px solid rgba(0,0,0,.14);
+  position:relative;
+  overflow:hidden;
+}
+.zen-ui-preview::before{
+  content:"";
+  position:absolute;
+  inset-inline-start:4px;top:5px;
+  width:10px;height:10px;
+  border-radius:3px;
+}
+.zen-ui-preview::after{
+  content:"";
+  position:absolute;
+  inset-inline:4px;bottom:5px;
+  height:4px;border-radius:2px;
+  background:currentColor;
+  opacity:.35;
+}
+.zen-ui-preview-classic{
+  background:#131428;
+  color:#d4af37;
+}
+.zen-ui-preview-classic::before{background:#d4af37}
+.zen-ui-preview-modern{
+  background:#ffffff;
+  color:#2563eb;
+}
+.zen-ui-preview-modern::before{background:#2563eb}
+
+/* برگه انتخاب اولین اجرا */
+.zen-ui-sheet-overlay{
+  position:fixed;
+  inset:0;
+  z-index:200000;
+  background:rgba(10,14,26,.45);
+  -webkit-backdrop-filter:blur(2px);
+  backdrop-filter:blur(2px);
+  display:flex;
+  align-items:flex-end;
+  justify-content:center;
+  padding:16px;
+}
+@media (min-width:640px){
+  .zen-ui-sheet-overlay{align-items:center}
+}
+.zen-ui-sheet{
+  width:100%;
+  max-width:430px;
+  max-height:calc(100vh - 32px);
+  overflow:auto;
+  border-radius:20px;
+  background:var(--card,#fff);
+  color:var(--card-foreground,#111);
+  border:1px solid var(--border,#e2e5ea);
+  box-shadow:0 24px 80px rgba(10,14,26,.35);
+  padding:20px;
+  animation:zen-ui-rise .28s cubic-bezier(.2,.9,.3,1);
+  direction:rtl;
+  font-family:inherit;
+}
+@keyframes zen-ui-rise{
+  from{transform:translateY(18px);opacity:0}
+  to{transform:translateY(0);opacity:1}
+}
+.zen-ui-sheet-title{
+  font-size:16px;
+  font-weight:800;
+  margin-bottom:6px;
+}
+.zen-ui-sheet-desc{
+  font-size:12.5px;
+  line-height:1.9;
+  color:var(--muted-foreground,#667);
+  margin-bottom:14px;
+}
+.zen-ui-sheet-note{
+  font-size:10.5px;
+  line-height:1.8;
+  color:var(--muted-foreground,#667);
+  margin-top:12px;
+}
+
+/* توست کوچک اطلاع‌رسانی تغییر طرح */
+.zen-ui-toast{
+  position:fixed;
+  bottom:20px;
+  inset-inline-start:50%;
+  transform:translateX(50%);
+  z-index:210000;
+  padding:10px 18px;
+  border-radius:12px;
+  font-size:12.5px;
+  font-weight:600;
+  direction:rtl;
+  background:var(--card,#fff);
+  color:var(--card-foreground,#111);
+  border:1px solid var(--border,#e2e5ea);
+  box-shadow:0 10px 34px rgba(16,24,40,.18);
+  animation:zen-ui-rise .22s ease;
+}
+
+@media (prefers-reduced-motion:reduce){
+  .zen-ui-sheet,.zen-ui-toast{animation:none}
+}
+
+/* توست بالای نوار ناوبری پایین (طرح مدرن) */
+html.zen-modern .zen-ui-toast{bottom:calc(78px + env(safe-area-inset-bottom,0px))}
+
+/* ============================================================
+   پوسته موبایل «طرح مدرن»: هدر سبک + نوار ناوبری پایین + دکمه
+   اقدام سریع + برگه منو. همه فقط زیر html.zen-modern فعال‌اند.
+   ============================================================ */
+
+/* ---------- پنهان‌سازی عناصر کلاسیک (فقط در طرح مدرن) ---------- */
+html.zen-modern .zen-hide-ui{display:none!important}
+
+/* فاصله پایین محتوا تا زیر نوار ناوبری */
+html.zen-modern main{padding-bottom:118px}
+html.zen-modern [data-slot="dialog-content"]{margin-bottom:0}
+
+/* ---------- نوار ناوبری پایین ---------- */
+#zen-bottom-nav{
+  display:none;
+  position:fixed;
+  inset-inline:0;
+  bottom:0;
+  z-index:40;
+  background:color-mix(in srgb, #ffffff 92%, transparent);
+  -webkit-backdrop-filter:blur(16px);
+  backdrop-filter:blur(16px);
+  border-top:1px solid #e4e8ef;
+  padding:6px 6px calc(6px + env(safe-area-inset-bottom,0px));
+}
+html.zen-modern #zen-bottom-nav{display:flex}
+.zen-nav-item{
+  flex:1;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  gap:3px;
+  padding:7px 2px 5px;
+  border:0;
+  background:transparent;
+  color:#5d6b7e;
+  font-size:10.5px;
+  font-weight:500;
+  cursor:pointer;
+  border-radius:12px;
+  transition:color .15s ease, background .15s ease;
+  min-height:48px;
+}
+.zen-nav-item svg{flex:none}
+.zen-nav-item:hover{color:#101828}
+.zen-nav-active{
+  color:#2563eb!important;
+  font-weight:700;
+  background:#eaf0f9;
+}
+
+/* ---------- دکمه اقدام سریع (FAB) ---------- */
+#zen-fab{
+  display:none;
+  position:fixed;
+  bottom:calc(78px + env(safe-area-inset-bottom,0px));
+  inset-inline-start:14px;
+  z-index:41;
+  width:54px;height:54px;
+  border-radius:18px;
+  border:0;
+  cursor:pointer;
+  align-items:center;
+  justify-content:center;
+  background:#2563eb;
+  color:#ffffff;
+  box-shadow:0 8px 24px rgba(37,99,235,.38);
+  transition:transform .12s ease, box-shadow .15s ease;
+}
+html.zen-modern #zen-fab{display:flex}
+#zen-fab:active{transform:scale(.94)}
+
+/* ---------- برگه منو / اقدام سریع ---------- */
+.zen-ui-menu-overlay{align-items:flex-end}
+.zen-ui-sheet-menu{
+  max-width:470px;
+  max-height:calc(100vh - 120px);
+  padding:16px 16px 12px;
+  border-radius:22px;
+}
+.zen-ui-menu-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  margin-bottom:10px;
+}
+.zen-ui-menu-title{font-size:15px;font-weight:800}
+.zen-ui-menu-close{
+  width:34px;height:34px;
+  display:flex;align-items:center;justify-content:center;
+  border:0;border-radius:10px;
+  background:transparent;color:inherit;cursor:pointer;
+}
+.zen-ui-menu-close:hover{background:rgba(128,128,128,.14)}
+.zen-ui-menu-search{
+  width:100%;
+  padding:11px 14px;
+  border-radius:12px;
+  border:1px solid var(--border,#e2e5ea);
+  background:#f2f4f8;
+  color:inherit;
+  font:inherit;
+  font-size:13px;
+  outline:none;
+  margin-bottom:10px;
+  box-sizing:border-box;
+}
+.zen-ui-menu-search:focus{background:#fff;border-color:#2563eb}
+.zen-ui-menu-list{overflow-y:auto;max-height:calc(100vh - 260px);-webkit-overflow-scrolling:touch}
+.zen-ui-menu-group{margin-bottom:6px}
+.zen-ui-menu-group-title{
+  font-size:10.5px;
+  font-weight:700;
+  color:#5d6b7e;
+  padding:10px 8px 4px;
+}
+.zen-ui-menu-item{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  width:100%;
+  text-align:right;
+  padding:12px 12px;
+  border:0;
+  border-bottom:1px solid #eef1f5;
+  background:transparent;
+  color:inherit;
+  font-size:13.5px;
+  font-weight:600;
+  cursor:pointer;
+  border-radius:10px;
+  transition:background .12s ease;
+}
+.zen-ui-menu-item:last-child{border-bottom-color:transparent}
+.zen-ui-menu-item:hover{background:#f1f4f8}
+.zen-ui-menu-item:active{background:#eaf0f9}
+.zen-ui-menu-item-hint{font-size:10.5px;font-weight:400;color:#8894a5}
+.zen-ui-menu-foot{border-top:1px solid #eef1f5;margin-top:8px;padding-top:4px}
+
+/* ---------- داشبورد: کارت شاخص و جمع‌وجور ---------- */
+html.zen-modern main [data-slot="card"].zen-hero{grid-column:1/-1}
+html.zen-modern main [data-slot="card"].zen-hero [class*="text-xl"]{
+  font-size:1.85rem;
+  font-weight:800;
+  letter-spacing:-.02em;
+}
+html.zen-modern main [data-slot="card"].zen-hero{padding-top:20px;padding-bottom:20px}
+html.zen-modern main [data-slot="card"].zen-mini{padding-top:14px;padding-bottom:14px}
+html.zen-modern main [data-slot="card"].zen-mini [class*="text-xl"]{
+  font-size:1.1rem;
+  font-weight:700;
+}
+/* حذف نوارهای رنگی حاشیه کارت‌ها (مینیمال) */
+html.zen-modern main [data-slot="card"]{
+  border-inline-start-width:1px!important;
+  border-inline-end-width:1px!important;
+  border-inline-start-color:var(--border)!important;
+  border-inline-end-color:var(--border)!important;
+}

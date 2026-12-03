@@ -1,0 +1,4 @@
+1:"$Sreact.fragment"
+2:I[39756,["/zenbalance-web/_next/static/chunks/94d7a40530a91f69.js","/zenbalance-web/_next/static/chunks/ffe37c8ba4c63bd0.js","/zenbalance-web/_next/static/chunks/9ec22179ae347b64.js"],"default"]
+3:I[37457,["/zenbalance-web/_next/static/chunks/94d7a40530a91f69.js","/zenbalance-web/_next/static/chunks/ffe37c8ba4c63bd0.js","/zenbalance-web/_next/static/chunks/9ec22179ae347b64.js"],"default"]
+0:{"buildId":"KybrSiCjIMq5jg9V5dg7t","rsc":["$","$1","c",{"children":[null,["$","$L2",null,{"parallelRouterKey":"children","template":["$","$L3",null,{}]}]]}],"loading":null,"isPartial":false}

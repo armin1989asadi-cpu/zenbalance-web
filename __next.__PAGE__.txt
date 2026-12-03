@@ -1,0 +1,9 @@
+1:"$Sreact.fragment"
+2:I[47257,["/zenbalance-web/_next/static/chunks/9ec22179ae347b64.js"],"ClientPageRoot"]
+3:I[52683,["/zenbalance-web/_next/static/chunks/94d7a40530a91f69.js","/zenbalance-web/_next/static/chunks/ffe37c8ba4c63bd0.js","/zenbalance-web/_next/static/chunks/421c2f809cb71cc8.js","/zenbalance-web/_next/static/chunks/dd813b90496d9fb2.js","/zenbalance-web/_next/static/chunks/0c96274e123d603e.js"],"default"]
+6:I[97367,["/zenbalance-web/_next/static/chunks/9ec22179ae347b64.js"],"OutletBoundary"]
+7:"$Sreact.suspense"
+0:{"buildId":"KybrSiCjIMq5jg9V5dg7t","rsc":["$","$1","c",{"children":[["$","$L2",null,{"Component":"$3","serverProvidedParams":{"searchParams":{},"params":{},"promises":["$@4","$@5"]}}],[["$","script","script-0",{"src":"/zenbalance-web/_next/static/chunks/421c2f809cb71cc8.js","async":true}],["$","script","script-1",{"src":"/zenbalance-web/_next/static/chunks/dd813b90496d9fb2.js","async":true}],["$","script","script-2",{"src":"/zenbalance-web/_next/static/chunks/0c96274e123d603e.js","async":true}]],["$","$L6",null,{"children":["$","$7",null,{"name":"Next.MetadataOutlet","children":"$@8"}]}]]}],"loading":null,"isPartial":false}
+4:{}
+5:"$0:rsc:props:children:0:props:serverProvidedParams:params"
+8:null

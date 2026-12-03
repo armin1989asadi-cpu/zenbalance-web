@@ -1,0 +1,23 @@
+{
+  "name": "Zenbalance — OSYAN NEURAL INTELLIGENCE",
+  "short_name": "Zenbalance",
+  "description": "نرم‌افزار حسابداری و انبارداری تحت وب — فاکتور، انبار، مالی، چک، گزارشات و دفاتر",
+  "lang": "fa",
+  "dir": "rtl",
+  "start_url": "/zenbalance-web/",
+  "scope": "/zenbalance-web/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f8fafc",
+  "theme_color": "#2563eb",
+  "categories": ["business", "finance", "productivity"],
+  "icons": [
+    { "src": "/zenbalance-web/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/zenbalance-web/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/zenbalance-web/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "فاکتور فروش", "url": "/zenbalance-web/?m=inv-sell", "icons": [{ "src": "/zenbalance-web/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "ثبت سریع فروش", "url": "/zenbalance-web/?m=quick-sell", "icons": [{ "src": "/zenbalance-web/icons/icon-192.png", "sizes": "192x192" }] }
+  ]
+}

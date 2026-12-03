@@ -1,0 +1,3 @@
+:HL["/zenbalance-web/_next/static/chunks/bef3bec320406168.css","style"]
+:HC["/",""]
+0:{"buildId":"KybrSiCjIMq5jg9V5dg7t","tree":{"name":"","paramType":null,"paramKey":"","hasRuntimePrefetch":false,"slots":{"children":{"name":"__PAGE__","paramType":null,"paramKey":"__PAGE__","hasRuntimePrefetch":false,"slots":null,"isRootLayout":false}},"isRootLayout":true},"staleTime":300}
