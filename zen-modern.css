@@ -441,7 +441,7 @@ html.zen-modern #zen-bottom-nav{display:flex}
   background:#eaf0f9;
 }
 
-/* ---------- دکمه شناور ناوبری (FAB) — دایره‌ای کوچک با لوگوی اپ، قابل درگ ---------- */
+/* ---------- دکمه شناور ناوبری (FAB) — دایره‌ای کوچک با لوگوی واقعی اپ، قابل درگ ---------- */
 #zen-fab{
   display:none;
   position:fixed;
@@ -449,12 +449,13 @@ html.zen-modern #zen-bottom-nav{display:flex}
   width:40px;height:40px;
   border-radius:50%;
   border:0;
+  padding:0;
   cursor:pointer;
   align-items:center;
   justify-content:center;
-  background:#2563eb;
-  color:#ffffff;
-  box-shadow:0 4px 14px rgba(37,99,235,.45), 0 0 0 2px rgba(255,255,255,.55);
+  overflow:hidden;
+  background:#17102b; /* فقط تا لحظه بارگذاری تصویر لوگو دیده می‌شود */
+  box-shadow:0 4px 14px rgba(23,16,43,.45), 0 0 0 2px rgba(255,255,255,.75);
   transition:transform .12s ease, box-shadow .15s ease;
   touch-action:none;
   -webkit-user-select:none;
@@ -463,20 +464,102 @@ html.zen-modern #zen-bottom-nav{display:flex}
 html.zen-modern #zen-fab{display:flex}
 #zen-fab:active{transform:scale(.94)}
 .zen-fab-logo{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  width:100%;
+  height:100%;
+  object-fit:cover;
   font-weight:800;
-  font-size:19px;
-  line-height:1;
+  font-size:17px;
+  color:#f5d97a;
   pointer-events:none;
-  padding-bottom:2px;
+  -webkit-user-drag:none;
 }
 #zen-fab.zen-fab-drag{
   transition:none;
   transform:scale(1.12);
-  box-shadow:0 10px 26px rgba(37,99,235,.55), 0 0 0 2px rgba(255,255,255,.7);
+  box-shadow:0 10px 26px rgba(23,16,43,.55), 0 0 0 2px rgba(255,255,255,.85);
   cursor:grabbing;
   opacity:.92;
 }
 body.zen-fab-dragging, body.zen-fab-dragging *{cursor:grabbing !important}
+
+/* نشان ثابت هدر — دایره کوچک با لوگوی واقعی اپ */
+html.zen-modern .zen-app-badge{
+  border-radius:50%!important;
+  overflow:hidden;
+  padding:0;
+}
+html.zen-modern .zen-app-badge-img{
+  display:block;
+  width:100%;
+  height:100%;
+  object-fit:cover;
+  border-radius:50%;
+  -webkit-user-drag:none;
+}
+
+/* ---------- پاپ‌آپ مینیمال دکمه شناور ---------- */
+.zen-fab-pop-ov{
+  background:rgba(10,14,26,.26);
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+}
+@media (min-width:640px){
+  .zen-fab-pop-ov{align-items:flex-end}
+}
+.zen-fab-pop{
+  width:auto;
+  min-width:230px;
+  max-width:320px;
+  max-height:calc(100vh - 56px);
+  overflow:auto;
+  border-radius:16px;
+  background:var(--card,#fff);
+  color:var(--card-foreground,#111);
+  border:1px solid var(--border,#e2e5ea);
+  box-shadow:0 14px 44px rgba(10,14,26,.28);
+  padding:10px;
+  direction:rtl;
+  font-family:inherit;
+  animation:zen-ui-rise .2s cubic-bezier(.2,.9,.3,1);
+}
+.zen-fab-pop-head{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  margin-bottom:4px;
+}
+.zen-fab-pop-tabs{flex:1;margin:0;background:#eef1f6;border-radius:10px;padding:3px}
+.zen-fab-pop-tabs .zen-ui-mode-tab{font-size:12px;padding:5px 8px;border-radius:8px}
+.zen-fab-pop-tools{display:flex;gap:2px}
+.zen-fab-pop-tool{
+  width:30px;height:30px;
+  border-radius:9px;
+  border:0;
+  background:transparent;
+  color:#5d6b7e;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  cursor:pointer;
+  transition:background .12s ease, color .12s ease;
+}
+.zen-fab-pop-tool:hover{background:#f1f4f8;color:#2563eb}
+.zen-fab-pop-tool:active{background:#eaf0f9}
+.zen-fab-pop-tool svg{width:16px;height:16px}
+.zen-fab-pop-list{display:flex;flex-direction:column}
+.zen-fab-pop-cap{
+  font-size:10.5px;
+  line-height:1.7;
+  color:#8894a5;
+  padding:3px 6px 5px;
+}
+.zen-fab-pop-list .zen-ui-menu-item{padding:9px 10px;font-size:13px;border-radius:9px}
+@media (prefers-reduced-motion:reduce){
+  .zen-fab-pop{animation:none}
+}
 
 /* ---------- برگه منو / اقدام سریع ---------- */
 .zen-ui-menu-overlay{align-items:flex-end}

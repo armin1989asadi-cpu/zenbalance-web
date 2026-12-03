@@ -203,6 +203,24 @@
     if (msAuto) msAuto.insertBefore(headerBtn, msAuto.firstChild);
     else row.appendChild(headerBtn);
 
+    /* نشان ثابت هدر: دایره‌ای کوچک با لوگوی واقعی اپ (به جای مربع آبی حرف Z) */
+    var zEl = null;
+    var zCand = header.querySelectorAll("div");
+    for (var zi = 0; zi < zCand.length; zi++) {
+      var cz = zCand[zi];
+      if (cz.childElementCount === 0 && cz.textContent.trim() === "Z" && cz.className.indexOf("bg-primary") >= 0) { zEl = cz; break; }
+    }
+    if (zEl && !zEl.classList.contains("zen-app-badge")) {
+      zEl.classList.add("zen-app-badge");
+      zEl.textContent = "";
+      var zimg = document.createElement("img");
+      zimg.className = "zen-app-badge-img";
+      zimg.src = "/zenbalance-web/icons/icon-192.png";
+      zimg.alt = "Z";
+      zimg.draggable = false;
+      zEl.appendChild(zimg);
+    }
+
     if (storageGet() === null && !document.getElementById("zen-ui-sheet-overlay")) {
       setTimeout(showFirstRunSheet, 350);
     }
@@ -431,6 +449,7 @@
     down: [function () { return svgIcon(["m6 9 6 6 6-6"]); }],
     search: [function () { return svgIcon([], [{ tag: "circle", cx: "11", cy: "11", r: "7" }, { tag: "path", d: "m20 20-3.2-3.2" }]); }],
     close: [function () { return svgIcon(["M18 6 6 18", "m6 6 12 12"]); }],
+    eyeOff: [function () { return svgIcon(["M10.7 5.2c.4-.1.9-.2 1.3-.2 5 0 8.6 4.2 9.5 6.3.2.4.2.9 0 1.3-.5 1.2-1.4 2.5-2.6 3.6M6.7 6.7C4.4 8 2.9 9.9 2.5 10.7a1.5 1.5 0 0 0 0 1.3C3.4 14.2 7 18.5 12 18.5c1.5 0 2.9-.4 4.1-1M9.9 9.9a3 3 0 1 0 4.2 4.2", "m3 3 18 18"]); }],
     spark: [function () { return svgIcon(["M12 2v4", "m12 18 0 4", "m4.9 4.9 2.9 2.9", "m16.2 16.2 2.9 2.9", "M2 12h4", "m18 12 4 0", "m4.9 19.1 2.9-2.9", "m16.2 7.8 2.9-2.9"]); }]
   };
 
@@ -460,7 +479,7 @@
     b.className = "zen-nav-item";
     b.setAttribute("data-key", "more");
     b.setAttribute("data-tab", "");
-    b.appendChild(svgIcon(ICONS.more[0]()));
+    b.appendChild(ICONS.more[0]());
     var s = document.createElement("span");
     s.textContent = "بیشتر";
     b.appendChild(s);
@@ -487,7 +506,7 @@
     edit.className = "zen-nav-edit";
     edit.title = "شخصی‌سازی نوار پایین";
     edit.setAttribute("aria-label", "شخصی‌سازی نوار پایین");
-    edit.appendChild(svgIcon(ICONS.gear[0](), []));
+    edit.appendChild(ICONS.gear[0]());
     edit.querySelector("svg").setAttribute("width", "14");
     edit.querySelector("svg").setAttribute("height", "14");
     edit.addEventListener("click", function (e) {
@@ -571,7 +590,7 @@
       var up = document.createElement("button");
       up.type = "button";
       up.className = "zen-cfg-arrow";
-      up.appendChild(svgIcon(ICONS.up[0]()));
+      up.appendChild(ICONS.up[0]());
       up.querySelector("svg").setAttribute("width", "14");
       up.querySelector("svg").setAttribute("height", "14");
       up.addEventListener("click", function () {
@@ -581,7 +600,7 @@
       var dn = document.createElement("button");
       dn.type = "button";
       dn.className = "zen-cfg-arrow";
-      dn.appendChild(svgIcon(ICONS.down[0]()));
+      dn.appendChild(ICONS.down[0]());
       dn.querySelector("svg").setAttribute("width", "14");
       dn.querySelector("svg").setAttribute("height", "14");
       dn.addEventListener("click", function () {
@@ -638,7 +657,7 @@
     x.type = "button";
     x.className = "zen-ui-menu-close";
     x.setAttribute("aria-label", "بستن");
-    x.appendChild(svgIcon(ICONS.close[0]()));
+    x.appendChild(ICONS.close[0]());
     x.addEventListener("click", function () { ov.remove(); });
     head.appendChild(ttl);
     head.appendChild(x);
@@ -950,9 +969,18 @@
     fab.id = "zen-fab";
     fab.title = "ناوبری سریع";
     fab.setAttribute("aria-label", "ناوبری سریع");
-    var logo = document.createElement("span");
+    /* لوگوی واقعی اپ — دایره کوچک با تصویر آیکون برنامه */
+    var logo = document.createElement("img");
     logo.className = "zen-fab-logo";
-    logo.textContent = "ح";
+    logo.src = "/zenbalance-web/icons/icon-192.png";
+    logo.alt = "Z";
+    logo.draggable = false;
+    logo.addEventListener("error", function () {
+      var s = document.createElement("span");
+      s.className = "zen-fab-logo";
+      s.textContent = "Z";
+      logo.replaceWith(s);
+    });
     fab.appendChild(logo);
 
     /* درگ با Pointer Events — حرکت > ۶px = جابه‌جایی، کمتر = باز کردن منو */
@@ -1006,15 +1034,22 @@
     if (fabPos) { fabPos = clampPos(fabPos); applyFabPos(); }
   });
 
-  /* منوی دکمه شناور: هوشمند / شخصی */
+  /* منوی دکمه شناور — پاپ‌آپ مینیمال: سوییچ کوچک + لیست اقدامات + دو آیکون */
   function openFabMenu() {
     closeAllSheets();
     var cfg = getFabCfg();
-    var ui = buildSheet("ناوبری سریع", false);
 
-    /* سوییچ دو حالت */
+    var ov = document.createElement("div");
+    ov.className = "zen-ui-sheet-overlay zen-ui-menu-overlay zen-fab-pop-ov";
+    var pop = document.createElement("div");
+    pop.className = "zen-fab-pop";
+    pop.addEventListener("click", function (e) { e.stopPropagation(); });
+
+    /* سرِ مینیمال: سوییچ کوچک هوشمند/من + دو آیکون ابزار */
+    var head = document.createElement("div");
+    head.className = "zen-fab-pop-head";
     var tabs = document.createElement("div");
-    tabs.className = "zen-ui-mode-tabs";
+    tabs.className = "zen-ui-mode-tabs zen-fab-pop-tabs";
     var bSmart = document.createElement("button");
     bSmart.type = "button";
     bSmart.className = "zen-ui-mode-tab" + (cfg.mode === "smart" ? " zen-ui-mode-tab-active" : "");
@@ -1037,60 +1072,74 @@
     });
     tabs.appendChild(bSmart);
     tabs.appendChild(bCustom);
-    ui.sheet.appendChild(tabs);
+    head.appendChild(tabs);
 
-    var listWrap2 = document.createElement("div");
-    listWrap2.className = "zen-ui-menu-list";
-    ui.sheet.appendChild(listWrap2);
+    var tools = document.createElement("div");
+    tools.className = "zen-fab-pop-tools";
+    var gear = document.createElement("button");
+    gear.type = "button";
+    gear.className = "zen-fab-pop-tool";
+    gear.title = "شخصی‌سازی گزینه‌ها";
+    gear.setAttribute("aria-label", "شخصی‌سازی گزینه‌ها");
+    gear.appendChild(ICONS.gear[0]());
+    gear.addEventListener("click", function () { openFabCustomizer(cfg); });
+    var hide = document.createElement("button");
+    hide.type = "button";
+    hide.className = "zen-fab-pop-tool";
+    hide.title = "مخفی کردن دکمه شناور";
+    hide.setAttribute("aria-label", "مخفی کردن دکمه شناور");
+    hide.appendChild(ICONS.eyeOff[0]());
+    hide.addEventListener("click", function () {
+      cfg.visible = false;
+      jset(K_FAB, cfg);
+      ov.remove();
+      if (fab && fab.isConnected) fab.remove();
+      showToast("دکمه شناور مخفی شد — از منوی «بیشتر» می‌توانید نمایشش دهید");
+    });
+    tools.appendChild(gear);
+    tools.appendChild(hide);
+    head.appendChild(tools);
+    pop.appendChild(head);
+
+    var listWrap = document.createElement("div");
+    listWrap.className = "zen-fab-pop-list";
+    pop.appendChild(listWrap);
 
     function renderList() {
-      while (listWrap2.firstChild) listWrap2.removeChild(listWrap2.firstChild);
+      while (listWrap.firstChild) listWrap.removeChild(listWrap.firstChild);
       if (cfg.mode === "smart") {
         var sm = smartItems();
-        var sub = document.createElement("div");
-        sub.className = "zen-ui-menu-hint";
-        sub.textContent = "پیشنهاد متناسب با بخش فعلی: " + (SECTION_NAMES[sm.sec] || sm.sec);
-        listWrap2.appendChild(sub);
+        var cap = document.createElement("div");
+        cap.className = "zen-fab-pop-cap";
+        cap.textContent = SECTION_NAMES[sm.sec] ? ("این بخش: " + SECTION_NAMES[sm.sec]) : "";
+        if (cap.textContent) listWrap.appendChild(cap);
         if (!sm.items.length) {
-          listWrap2.appendChild(menuItemRow("اقدامی در این بخش یافت نشد", "از منوی کامل استفاده کنید", function () { openMenuSheet(); }));
+          listWrap.appendChild(menuItemRow("اقدامی در این بخش یافت نشد", null, function () { openMenuSheet(); }));
         }
         sm.items.forEach(function (it) {
           var cls = it.kind === "next" ? "zen-row-next" : (it.kind === "prev" ? "zen-row-prev" : "");
-          listWrap2.appendChild(menuItemRow(it.label, it.hint, it.run, cls));
+          listWrap.appendChild(menuItemRow(it.label, null, it.run, cls));
         });
       } else {
         if (!cfg.items.length) {
-          var hint = document.createElement("div");
-          hint.className = "zen-ui-menu-hint";
-          hint.textContent = "هنوز گزینه‌ای اضافه نکرده‌اید — از «شخصی‌سازی» گزینه اضافه کنید.";
-          listWrap2.appendChild(hint);
+          var cap2 = document.createElement("div");
+          cap2.className = "zen-fab-pop-cap";
+          cap2.textContent = "گزینه‌ای اضافه نشده — با چرخ‌دنده اضافه کنید";
+          listWrap.appendChild(cap2);
         }
         cfg.items.forEach(function (label) {
-          var isDash = DASH_ACTIONS.some(function (a) { return a.label === label; });
-          listWrap2.appendChild(menuItemRow(label, isDash ? "اکشن داشبورد" : "پیمایش", function () { runAction(label); }));
+          listWrap.appendChild(menuItemRow(label, null, function () { runAction(label); }));
         });
       }
     }
     renderList();
 
-    /* پانوشت */
-    var foot = document.createElement("div");
-    foot.className = "zen-ui-menu-group zen-ui-menu-foot";
-    foot.appendChild(menuItemRow("شخصی‌سازی گزینه‌ها", "افزودن، حذف و ترتیب", function () {
-      openFabCustomizer(cfg);
-    }));
-    foot.appendChild(menuItemRow("مخفی کردن دکمه شناور", "نمایش مجدد از منوی «بیشتر»", function () {
-      cfg.visible = false;
-      jset(K_FAB, cfg);
-      if (fab && fab.isConnected) fab.remove();
-      showToast("دکمه شناور مخفی شد — از منوی «بیشتر» می‌توانید نمایشش دهید");
-    }));
-    foot.appendChild(menuItemRow("تغییر طرح رابط کاربری", getMode() === "modern" ? "طرح فعلی: مدرن" : "طرح فعلی: کلاسیک", function () {
-      window.zenToggleUIMode();
-    }));
-    ui.sheet.appendChild(foot);
-
-    document.body.appendChild(ui.ov);
+    ov.appendChild(pop);
+    ov.addEventListener("click", function () { ov.remove(); });
+    document.addEventListener("keydown", function esc(e) {
+      if (e.key === "Escape") { ov.remove(); document.removeEventListener("keydown", esc); }
+    });
+    document.body.appendChild(ov);
   }
 
   /* شخصی‌سازی گزینه‌های دکمه شناور (حالت شخصی) */
@@ -1131,7 +1180,7 @@
       var up = document.createElement("button");
       up.type = "button";
       up.className = "zen-cfg-arrow";
-      up.appendChild(svgIcon(ICONS.up[0]()));
+      up.appendChild(ICONS.up[0]());
       up.querySelector("svg").setAttribute("width", "14");
       up.querySelector("svg").setAttribute("height", "14");
       up.addEventListener("click", function () {
@@ -1141,7 +1190,7 @@
       var dn = document.createElement("button");
       dn.type = "button";
       dn.className = "zen-cfg-arrow";
-      dn.appendChild(svgIcon(ICONS.down[0]()));
+      dn.appendChild(ICONS.down[0]());
       dn.querySelector("svg").setAttribute("width", "14");
       dn.querySelector("svg").setAttribute("height", "14");
       dn.addEventListener("click", function () {
@@ -1215,7 +1264,7 @@
       gear.className = "zen-qa-gear";
       gear.title = "شخصی‌سازی دسترسی سریع";
       gear.setAttribute("aria-label", "شخصی‌سازی دسترسی سریع");
-      gear.appendChild(svgIcon(ICONS.gear[0](), []));
+      gear.appendChild(ICONS.gear[0]());
       gear.querySelector("svg").setAttribute("width", "15");
       gear.querySelector("svg").setAttribute("height", "15");
       gear.addEventListener("click", function () { openQaCustomizer(); });
@@ -1292,7 +1341,7 @@
         var up = document.createElement("button");
         up.type = "button";
         up.className = "zen-cfg-arrow";
-        up.appendChild(svgIcon(ICONS.up[0]()));
+        up.appendChild(ICONS.up[0]());
         up.querySelector("svg").setAttribute("width", "14");
         up.querySelector("svg").setAttribute("height", "14");
         up.addEventListener("click", function () {
@@ -1302,7 +1351,7 @@
         var dn = document.createElement("button");
         dn.type = "button";
         dn.className = "zen-cfg-arrow";
-        dn.appendChild(svgIcon(ICONS.down[0]()));
+        dn.appendChild(ICONS.down[0]());
         dn.querySelector("svg").setAttribute("width", "14");
         dn.querySelector("svg").setAttribute("height", "14");
         dn.addEventListener("click", function () {
