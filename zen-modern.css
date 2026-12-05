@@ -764,3 +764,113 @@ html.zen-modern main [data-slot="card"]{
   z-index:2;
 }
 .zen-qa-gear:hover{color:#2563eb;border-color:#c9d9f2}
+
+/* ============================================================
+   پنل شخصی‌سازی ادمین (صفحه «شخصی‌سازی») — مستقل از طرح نمایش
+   ============================================================ */
+.zen-cx-root{min-height:300px}
+.zen-cx-panel{display:flex;flex-direction:column;gap:14px;max-width:880px}
+.zen-cx-head{
+  display:flex;flex-wrap:wrap;align-items:center;gap:10px;
+  padding:16px 18px;border-radius:14px;
+  background:linear-gradient(135deg,#17102b,#2a1e4d);
+  color:#fff;box-shadow:0 6px 18px rgba(23,16,43,.25);
+}
+.zen-cx-head-title{font-size:17px;font-weight:800}
+.zen-cx-head-desc{font-size:12px;opacity:.85;flex-basis:100%}
+.zen-cx-save{
+  margin-inline-start:auto;padding:8px 18px;border:0;border-radius:10px;
+  background:#f5d97a;color:#17102b;font-weight:800;font-size:13px;cursor:pointer;
+}
+.zen-cx-save:hover{filter:brightness(1.05)}
+.zen-cx-reset{
+  padding:8px 14px;border:1px solid rgba(255,255,255,.4);border-radius:10px;
+  background:transparent;color:#fff;font-size:13px;cursor:pointer;
+}
+.zen-cx-reset:hover{background:rgba(255,255,255,.12)}
+.zen-cx-sec{
+  padding:14px 16px;border:1px solid #e4e8ef;border-radius:14px;
+  background:var(--card,#fff);color:var(--card-foreground,#111);
+}
+.zen-cx-sec-title{font-weight:800;font-size:14px;margin-bottom:10px;color:var(--primary,#2563eb)}
+.zen-cx-sub{font-size:12px;color:#6b7280;margin:6px 0}
+.zen-cx-row{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:7px 4px;font-size:13px;cursor:pointer;min-height:34px;
+}
+.zen-cx-row + .zen-cx-row{border-top:1px dashed #eef1f6}
+.zen-cx-lab{flex:1;min-width:0}
+.zen-cx-switch{position:relative;width:40px;height:22px;flex:0 0 auto;cursor:pointer}
+.zen-cx-switch input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
+.zen-cx-knob{
+  position:absolute;inset:0;border-radius:999px;background:#cbd5e1;transition:background .15s;
+}
+.zen-cx-knob::after{
+  content:"";position:absolute;top:2px;inset-inline-start:2px;width:18px;height:18px;
+  border-radius:50%;background:#fff;transition:transform .15s;
+  box-shadow:0 1px 3px rgba(0,0,0,.25);
+}
+.zen-cx-switch input:checked + .zen-cx-knob{background:var(--primary,#2563eb)}
+.zen-cx-switch input:checked + .zen-cx-knob::after{transform:translateX(-18px)}
+.zen-cx-input{
+  flex:1;min-width:0;max-width:340px;padding:7px 10px;font-size:13px;
+  border:1px solid #d7dde8;border-radius:9px;background:#fff;color:#111;
+  font-family:inherit;
+}
+.zen-cx-input:focus{outline:2px solid var(--primary,#2563eb);outline-offset:-1px}
+.zen-cx-select{
+  padding:6px 10px;font-size:13px;border:1px solid #d7dde8;border-radius:9px;
+  background:#fff;color:#111;font-family:inherit;
+}
+.zen-cx-range{flex:1;max-width:220px;accent-color:var(--primary,#2563eb)}
+.zen-cx-colorwrap{display:flex;align-items:center;gap:8px}
+.zen-cx-color{
+  width:38px;height:28px;padding:2px;border:1px solid #d7dde8;border-radius:8px;
+  background:#fff;cursor:pointer;
+}
+.zen-cx-colorclear{
+  border:0;background:transparent;color:#6b7280;font-size:11px;cursor:pointer;
+  text-decoration:underline;font-family:inherit;
+}
+.zen-cx-filter{max-width:100%;margin-bottom:8px}
+.zen-cx-modlist{max-height:320px;overflow-y:auto;border:1px solid #eef1f6;border-radius:10px;padding:2px 6px}
+.zen-cx-modrow{
+  display:flex;align-items:center;gap:10px;padding:5px 2px;font-size:13px;
+  border-bottom:1px dashed #f0f3f8;
+}
+.zen-cx-modrow:last-child{border-bottom:0}
+.zen-cx-modrow .zen-cx-input{max-width:none;flex:1}
+.zen-cx-hide{display:flex;align-items:center;gap:5px;flex:0 0 auto;font-size:12px;color:#6b7280;cursor:pointer;white-space:nowrap}
+.zen-cx-hide input{accent-color:var(--primary,#2563eb);width:15px;height:15px;cursor:pointer}
+.zen-cx-foot{font-size:11px;color:#9aa4b2;text-align:center;padding-top:4px}
+
+/* رنگ‌های دلخواه ادمین */
+html.zen-cx-headerbg header,
+html.zen-cx-headerbg aside{background:var(--zen-header-bg) !important;color:#fff !important}
+html.zen-cx-headerbg aside button{color:inherit}
+html.zen-cx-headerbg aside button:hover{background:rgba(255,255,255,.14) !important}
+html.zen-cx-headerbg aside button.bg-primary{background:var(--zen-header-bg) !important;filter:brightness(1.25)}
+html.zen-cx-navbg #zen-bottom-nav{background:var(--zen-nav-bg) !important}
+html.zen-cx-fabbg #zen-fab{background:var(--zen-fab-bg) !important;box-shadow:0 4px 14px rgba(0,0,0,.35)}
+
+/* استایل نوار پایین */
+html.zen-modern #zen-bottom-nav.zen-nav-blur{
+  background:color-mix(in srgb, var(--zen-nav-bg, #ffffff) 55%, transparent) !important;
+  -webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);
+}
+html.zen-modern #zen-bottom-nav.zen-nav-clear{
+  background:transparent !important;
+  -webkit-backdrop-filter:none;backdrop-filter:none;border-top-color:transparent;
+}
+#zen-bottom-nav.zen-nav-nolabels .zen-nav-item span{display:none}
+
+/* تراکم صفحه */
+html.zen-density-compact main table td,
+html.zen-density-compact main table th{padding-top:3px;padding-bottom:3px;font-size:12px}
+html.zen-density-roomy main table td,
+html.zen-density-roomy main table th{padding-top:11px;padding-bottom:11px}
+
+/* دکمه شناور در دسکتاپ (اختیاری ادمین) */
+@media (min-width:1024px){
+  html.zen-cx-fab-nodesktop #zen-fab{display:none !important}
+}
