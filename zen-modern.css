@@ -616,6 +616,7 @@ html.zen-modern .zen-app-badge-img{
   box-sizing:border-box;
 }
 .zen-ui-menu-search:focus{background:#fff;border-color:#2563eb}
+.zen-ui-menu-search{direction:rtl;text-align:right}
 .zen-ui-menu-list{overflow-y:auto;max-height:calc(100vh - 260px);-webkit-overflow-scrolling:touch}
 .zen-ui-menu-group{margin-bottom:6px}
 .zen-ui-menu-group-title{
@@ -624,6 +625,41 @@ html.zen-modern .zen-app-badge-img{
   color:#5d6b7e;
   padding:10px 8px 4px;
 }
+/* ---- منوی بیشتر: جمع/باز کردن زیرگروه‌های هر گروه با کلید روی نام گروه ---- */
+button.zen-ui-menu-group-title.zen-menu-group-toggle{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  width:100%;
+  text-align:right;
+  background:transparent;
+  border:0;
+  border-radius:8px;
+  cursor:pointer;
+  font:inherit;
+  font-size:10.5px;
+  font-weight:700;
+  color:#5d6b7e;
+  padding:10px 8px 4px;
+  transition:background .12s ease;
+}
+button.zen-ui-menu-group-title.zen-menu-group-toggle:hover{background:#f1f4f8}
+.zen-menu-group-label{flex:0 1 auto}
+.zen-menu-count{font-size:9.5px;font-weight:600;color:#9aa6b6;margin-inline-start:2px}
+.zen-menu-chev{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  width:15px;
+  height:15px;
+  flex:0 0 auto;
+  color:#8894a5;
+  transition:transform .18s ease;
+}
+.zen-menu-chev svg{width:12px;height:12px}
+.zen-menu-items{overflow:hidden}
+.zen-ui-menu-group.zen-collapsed .zen-menu-items{display:none}
+.zen-ui-menu-group.zen-collapsed .zen-menu-chev{transform:rotate(90deg)}
 .zen-ui-menu-item{
   display:flex;
   align-items:center;

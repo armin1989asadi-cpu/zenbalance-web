@@ -9,6 +9,54 @@
 (function () {
   "use strict";
 
+  /* ---------- موبایل: صفحه‌کلید مجازی فقط با لمس مستقیم کاربر ----------
+     هیچ‌جا فوکوسِ خودکار نباید کیبورد را باز کند؛ کیبورد فقط زمانی باز
+     می‌شود که خود کاربر روی فیلد تایپ لمس/کلیک کرده باشد. این گارد در
+     index.html هم به‌صورت inline نصب می‌شود (اولین اسکریپت صفحه)؛ اینجا
+     به‌عنوان نسخهٔ پشتیبان و idempotent تکرار می‌شود. */
+  if (!window.__zenKbGuard) {
+    window.__zenKbGuard = 1;
+    (function () {
+      /* فقط روی دستگاه‌های لمسی اجرا شود؛ در دسکتاپ ناوبری با Tab و کلیک
+         موس دست‌نخورده می‌ماند. */
+      var COARSE = !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+      if (!COARSE) return;
+      var lastTapAt = 0, lastTapEl = null;
+      function editable(el) {
+        if (!el || !el.tagName) return false;
+        var t = el.tagName.toLowerCase();
+        if (t === "input") {
+          var ty = (el.getAttribute("type") || "text").toLowerCase();
+          if (ty === "button" || ty === "submit" || ty === "reset" || ty === "checkbox" ||
+              ty === "radio" || ty === "file" || ty === "range" || ty === "color" ||
+              ty === "date" || ty === "time" || ty === "datetime-local" ||
+              ty === "month" || ty === "week") return false;
+          return !(el.readOnly || el.disabled);
+        }
+        if (t === "textarea") return !(el.readOnly || el.disabled);
+        if (t === "select") return false;
+        return !!(el.isContentEditable);
+      }
+      function mark(e) {
+        var el = e.target;
+        if (!el || !el.closest) return;
+        var f = el.closest("input,textarea,[contenteditable=\"true\"]");
+        if (f && editable(f)) { lastTapAt = Date.now(); lastTapEl = f; }
+      }
+      document.addEventListener("pointerdown", mark, true);
+      document.addEventListener("touchend", mark, true);
+      document.addEventListener("focusin", function (e) {
+        var el = e.target;
+        if (!editable(el)) return;
+        /* لمس مستقیم خود کاربر روی همین فیلد → کیبورد مجاز است */
+        if (Date.now() - lastTapAt < 900 &&
+            (el === lastTapEl || (lastTapEl && lastTapEl.contains && lastTapEl.contains(el)))) return;
+        /* فوکوسِ برنامه‌ای/خودکار → بلافاصله لغو تا کیبورد باز نشود */
+        try { el.blur(); } catch (x) {}
+      }, true);
+    })();
+  }
+
   var KEY = "zen_ui_mode";
   var THEME_COLOR = { classic: "#131428", modern: "#f4f6f9" };
   var cur = null; // حالت فعلی (null یعنی هنوز انتخاب نشده)
@@ -806,20 +854,62 @@
       listWrap.appendChild(secT);
     }
 
+    /* گروه‌ها — هر گروه دکمه «عدم نمایش زیرگروه‌ها» روی خود نام گروه دارد؛
+       وضعیت باز/بسته هر گروه در localStorage ذخیره می‌شود. */
+    var colKey = "zen_menu_collapsed";
+    function colMap() {
+      try { var v = JSON.parse(localStorage.getItem(colKey) || "{}"); return (v && typeof v === "object") ? v : {}; } catch (e) { return {}; }
+    }
+    function colSave(title, collapsed) {
+      var m = colMap();
+      if (collapsed) m[title] = 1; else delete m[title];
+      try { localStorage.setItem(colKey, JSON.stringify(m)); } catch (e) {}
+    }
+    function chevron() {
+      var s = document.createElement("span");
+      s.className = "zen-menu-chev";
+      s.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
+      return s;
+    }
     var groups = extractAsideMenu() || [];
     groups.forEach(function (g) {
       var sec = document.createElement("div");
       sec.className = "zen-ui-menu-group";
+      sec.setAttribute("data-group", g.title);
       sec.setAttribute("data-search", (g.title + " " + g.items.map(function (it) { return it.t; }).join(" ")));
-      var gt = document.createElement("div");
-      gt.className = "zen-ui-menu-group-title";
-      gt.textContent = g.title;
+      var gt = document.createElement("button");
+      gt.type = "button";
+      gt.className = "zen-ui-menu-group-title zen-menu-group-toggle";
+      gt.setAttribute("aria-expanded", "true");
+      gt.title = "نمایش / عدم نمایش زیرگروه‌ها";
+      gt.appendChild(chevron());
+      var lbl = document.createElement("span");
+      lbl.className = "zen-menu-group-label";
+      lbl.textContent = g.title;
+      gt.appendChild(lbl);
+      var cnt = document.createElement("span");
+      cnt.className = "zen-menu-count";
+      cnt.textContent = "(" + g.items.length + ")";
+      gt.appendChild(cnt);
+      function applyCol(c) {
+        sec.classList.toggle("zen-collapsed", !!c);
+        gt.setAttribute("aria-expanded", c ? "false" : "true");
+      }
+      gt.addEventListener("click", function () {
+        var now = !sec.classList.contains("zen-collapsed");
+        applyCol(now);
+        colSave(g.title, now);
+      });
       sec.appendChild(gt);
+      var wrap = document.createElement("div");
+      wrap.className = "zen-menu-items";
       g.items.forEach(function (it) {
-        sec.appendChild(menuItemRow(it.t, null, function () {
+        wrap.appendChild(menuItemRow(it.t, null, function () {
           try { it.el.click(); } catch (e) {}
         }));
       });
+      sec.appendChild(wrap);
+      if (colMap()[g.title]) applyCol(true);
       listWrap.appendChild(sec);
     });
 
@@ -850,16 +940,22 @@
     if (ui.search) {
       ui.search.addEventListener("input", function () {
         var q = norm(ui.search.value);
+        var cm = colMap();
         Array.prototype.slice.call(listWrap.querySelectorAll(".zen-ui-menu-group")).forEach(function (sec) {
           var hay = norm(sec.getAttribute("data-search") || "");
           var isFoot = sec.className.indexOf("zen-ui-menu-foot") >= 0;
           sec.style.display = (!q || isFoot || hay.indexOf(q) >= 0) ? "" : "none";
+          /* در حالت جستجو همه نتایج باید دیده شوند؛ با خالی‌کردن جستجو
+             وضعیت باز/بسته ذخیره‌شدهٔ هر گروه برمی‌گردد */
+          var grp = sec.getAttribute("data-group");
+          if (grp) sec.classList.toggle("zen-collapsed", q ? false : !!cm[grp]);
         });
       });
     }
 
     document.body.appendChild(ui.ov);
-    if (ui.search) setTimeout(function () { try { ui.search.focus(); } catch (e) {} }, 60);
+    /* توجه: فیلد جستجو به‌صورت خودکار فوکوس نمی‌شود — روی موبایل صفحه‌کلید
+       مجازی فقط وقتی باز شود که خود کاربر روی فیلد لمس کند. */
   }
 
   /* ============================================================
