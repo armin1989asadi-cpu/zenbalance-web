@@ -934,7 +934,6 @@
       mainBtn("خروجی اکسل", "دریافت فایل اکسل");
       mainBtn("قالب اکسل", "دانلود قالب ۱۸ ستونه");
       mainBtn("ستون‌ها", "تنظیم ستون‌های جدول");
-      dest("کالاهای انبار", "موجودی انبار", "act");
       dest("داشبورد", "مرحله قبل", "prev");
       return { sec: sec, items: items };
     }
@@ -1178,11 +1177,39 @@
     renderList();
 
     ov.appendChild(pop);
+    /* منو دقیقاً در امتدادِ همان‌جایی که آیکون شناور قرار دارد باز می‌شود
+       (نه یک جایگاه ثابت): بالا یا پایین دکمه + تراز افقی با دکمه */
+    try { pop.style.visibility = "hidden"; } catch (e0) {}
     ov.addEventListener("click", function () { ov.remove(); });
     document.addEventListener("keydown", function esc(e) {
       if (e.key === "Escape") { ov.remove(); document.removeEventListener("keydown", esc); }
     });
     document.body.appendChild(ov);
+    try {
+      var mg = 10, gp = 10;
+      var fr = (fab && fab.isConnected) ? fab.getBoundingClientRect()
+        : { left: fabPos.x - FAB_SIZE / 2, top: fabPos.y - FAB_SIZE / 2, right: fabPos.x + FAB_SIZE / 2, bottom: fabPos.y + FAB_SIZE / 2, width: FAB_SIZE, height: FAB_SIZE };
+      var pw = pop.offsetWidth, ph = pop.offsetHeight;
+      var vh = window.innerHeight, vw = window.innerWidth;
+      var lf = fr.left + fr.width / 2 - pw / 2;
+      lf = Math.min(Math.max(lf, mg), Math.max(mg, vw - pw - mg));
+      var tBelow = fr.bottom + gp;
+      var tAbove = fr.top - gp - ph;
+      var tp2, mh;
+      if (tBelow + ph <= vh - mg) { tp2 = tBelow; mh = vh - mg - tp2; }
+      else if (tAbove >= mg) { tp2 = tAbove; mh = tp2 - mg; }
+      else {
+        /* نه بالا نه پایا جا نیست: منو از لبهٔ پایین دکمه شروع می‌شود و داخل خودش اسکرول می‌کند */
+        tp2 = Math.min(tBelow, vh - mg - 140);
+        if (tp2 < mg) tp2 = mg;
+        mh = vh - mg - tp2;
+      }
+      pop.style.position = "fixed";
+      pop.style.left = Math.round(lf) + "px";
+      pop.style.top = Math.round(tp2) + "px";
+      pop.style.maxHeight = Math.max(140, Math.round(mh)) + "px";
+    } catch (e1) {}
+    try { pop.style.visibility = ""; } catch (e2) {}
   }
 
   /* شخصی‌سازی گزینه‌های دکمه شناور (حالت شخصی) */
@@ -1471,9 +1498,66 @@
     if (first && !first.textContent.trim() && !(first.title || first.getAttribute("aria-label"))) {
       first.classList.add("zen-hide-ui");
     }
-    var tabRow = h.querySelector("[class*=overflow-x-auto]");
-    if (tabRow) tabRow.classList.add("zen-hide-ui");
+    /* نوار تب‌های باز دیگر مخفی نمی‌شود — نمایش/مخفی‌سازی آن از
+       پنل شخصی‌سازی ادمین (zenTabsRefresh) کنترل می‌شود */
   }
+
+  /* ============================================================
+     نوار تب‌های باز — هر بخش هنگام ورود یک تب می‌شود (جایگزین قبلی نمی‌شود)
+     + دکمه بستن هر تب؛ حداکثر تعداد از پنل شخصی‌سازی ادمین (پیش‌فرض ۵)،
+     در صورت باز شدن تب بیشتر، قدیمی‌ترین تب به‌طور خودکار بسته می‌شود.
+     ============================================================ */
+  function cxTabsCfg() {
+    try {
+      if (window.zenCxTabs) {
+        var c = window.zenCxTabs();
+        if (c && typeof c === "object") return { visible: c.visible !== false, max: Number(c.max) || 5 };
+      }
+    } catch (e) {}
+    return { visible: true, max: 5 };
+  }
+  function tabStoreState() {
+    try { if (window.__zenTabStore) return window.__zenTabStore.getState(); } catch (e) {}
+    return null;
+  }
+  function enhanceTabStrip() {
+    var h = document.querySelector("header");
+    if (!h) return;
+    var strip = h.querySelector("[class*=overflow-x-auto]");
+    if (!strip) return;
+    var cfg = cxTabsCfg();
+    window.__zenTabMax = cfg.max;
+    strip.style.display = cfg.visible ? "" : "none";
+    if (!cfg.visible) return;
+    var st = tabStoreState();
+    if (!st || !Array.isArray(st.tabs)) return;
+    var kids = Array.prototype.slice.call(strip.children);
+    kids.forEach(function (tabEl, idx) {
+      if (!(tabEl instanceof HTMLElement)) return;
+      var key = (st.tabs[idx] || {}).key;
+      if (!key) return;
+      if (tabEl.getAttribute("data-zen-tabkey") === key && tabEl.querySelector(".zen-tab-x")) return;
+      var old = tabEl.querySelector(".zen-tab-x");
+      if (old) old.remove();
+      tabEl.setAttribute("data-zen-tabkey", key);
+      var x = document.createElement("button");
+      x.type = "button";
+      x.className = "zen-tab-x";
+      x.title = "بستن این تب";
+      x.setAttribute("aria-label", "بستن این تب");
+      var sv = ICONS.close[0]();
+      sv.setAttribute("width", "9");
+      sv.setAttribute("height", "9");
+      x.appendChild(sv);
+      x.addEventListener("pointerdown", function (e) { e.stopPropagation(); });
+      x.addEventListener("click", function (e) {
+        e.stopPropagation();
+        try { window.__zenTabStore.getState().closeTab(key); } catch (err) {}
+      });
+      tabEl.appendChild(x);
+    });
+  }
+  window.zenTabsRefresh = enhanceTabStrip;
 
   /* ---------- ناظر DOM ---------- */
   var mo = new MutationObserver(function () {
@@ -1481,12 +1565,14 @@
     slimHeader();
     ensureBottomNav();
     enhanceDashboard();
+    enhanceTabStrip();
   });
   function start() {
     ensureHeaderButton();
     slimHeader();
     ensureBottomNav();
     enhanceDashboard();
+    enhanceTabStrip();
     mo.observe(document.documentElement, { childList: true, subtree: true });
   }
   if (document.readyState === "loading") {
@@ -1516,7 +1602,7 @@
     ["income-types", "انواع درآمدها"], ["assets", "اموال و دارایی‌های ثابت"],
     ["product-groups", "گروه کالاها"], ["product-subs", "زیرگروه کالاها"], ["products", "کالاها"],
     ["services", "خدمات"], ["formulas", "فرمول تولید و تجزیه"], ["barcode-maker", "تولید بارکد کالا"],
-    ["store-products", "کالاهای انبار"],
+    /* بخش «کالاهای انبار» در بخش «کالاها» ادغام شد */
     ["doc-enter", "ورود کالا"], ["doc-exit", "خروج کالا"], ["doc-enter-back", "برگشت از ورود کالا"],
     ["doc-exit-back", "برگشت از خروج کالا"], ["doc-transit", "انتقال کالا بین انبارها"],
     ["doc-manufacture", "تولید کالا"], ["doc-dissociate", "تجزیه کالا"], ["doc-request", "درخواست خرید کالا"],
@@ -1559,7 +1645,8 @@
       menu: { labels: {}, hidden: [] },
       tables: { hideBuyPrice: false, hideSellPrice: false, hideStock: false, hideDiscount: false, hideTax: false },
       bottomBar: { items: [], style: "solid", labels: true },
-      fab: { size: 40, desktop: true }
+      fab: { size: 40, desktop: true },
+      tabs: { visible: true, max: 5 }
     };
   }
   function deepMerge(base, over) {
@@ -1670,6 +1757,7 @@
     applyTables();
     applyFabSize();
     applyNavStyle();
+    if (window.zenTabsRefresh) window.zenTabsRefresh();
   }
 
   /* عنوان نرم‌افزار در نوار بالا */
@@ -1861,6 +1949,8 @@
     var items = cx().bottomBar.items;
     return (Array.isArray(items) && items.length) ? items.slice() : null;
   };
+  /* پیکربندی تب‌ها (خوانده‌شده توسط لایه UI — window.zenTabsRefresh) */
+  window.zenCxTabs = function () { return cx().tabs; };
 
   /* ---------- پنل شخصی‌سازی (صفحه ادمین) ---------- */
   function el(tag, cls, text) {
@@ -2073,6 +2163,12 @@
     var s7 = section("دکمه شناور (لوگوی اپ)");
     s7.appendChild(mkRange("اندازه دکمه", c.fab.size, 36, 64, 2, "px", function (v) { c.fab.size = v; }));
     s7.appendChild(mkSwitch("نمایش در صفحه‌های بزرگ (دسکتاپ)", c.fab.desktop, function (v) { c.fab.desktop = v; }));
+
+    /* ۸) تب‌های باز */
+    var s8 = section("تب‌های باز (ناوبری)");
+    s8.appendChild(mkSwitch("نمایش نوار تب‌ها در بالای صفحه", c.tabs.visible, function (v) { c.tabs.visible = v; }));
+    s8.appendChild(mkRange("حداکثر تعداد تب باز", c.tabs.max, 3, 8, 1, "", function (v) { c.tabs.max = v; }));
+    s8.appendChild(el("div", "zen-cx-sub", "با ورود به هر بخش یک تب جدید باز می‌شود (تب قبلی حذف نمی‌شود و می‌توانید بین تب‌ها جابه‌جا شوید). اگر تعداد تب‌ها از حد بگذرد، قدیمی‌ترین تب به‌طور خودکار بسته می‌شود."));
 
     panel.appendChild(el("div", "zen-cx-foot", "Zenbalance v5.4.0 — شخصی‌سازی کامل برنامه"));
     return panel;

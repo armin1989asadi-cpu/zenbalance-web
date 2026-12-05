@@ -500,6 +500,25 @@ html.zen-modern .zen-app-badge-img{
   -webkit-user-drag:none;
 }
 
+/* ---------- دکمه بستن هر تب (نوار تب‌های باز) ---------- */
+.zen-tab-x{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  width:14px;
+  height:14px;
+  border:0;
+  border-radius:50%;
+  background:transparent;
+  color:inherit;
+  cursor:pointer;
+  opacity:.5;
+  padding:0;
+  flex:0 0 auto;
+}
+.zen-tab-x:hover{opacity:1;background:rgba(0,0,0,.1)}
+.zen-tab-x:active{opacity:.75}
+
 /* ---------- پاپ‌آپ مینیمال دکمه شناور ---------- */
 .zen-fab-pop-ov{
   background:rgba(10,14,26,.26);
