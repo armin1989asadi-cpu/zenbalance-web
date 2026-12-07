@@ -929,3 +929,122 @@ html.zen-density-roomy main table th{padding-top:11px;padding-bottom:11px}
 @media (min-width:1024px){
   html.zen-cx-fab-nodesktop #zen-fab{display:none !important}
 }
+
+/* ============================================================
+   اسکن فاکتور خرید (OCR آفلاین) — پنل تمام‌عرض
+   در هر دو طرح کلاسیک و مدرن کار می‌کند؛ رنگ‌ها با متغیرها
+   و حالت تیرهٔ خودکار تطبیق داده می‌شوند.
+   ============================================================ */
+.zen-scan-overlay{
+  position:fixed;inset:0;z-index:99998;
+  background:rgba(10,14,26,.62);
+  display:flex;align-items:center;justify-content:center;
+  padding:14px;
+}
+.zen-scan-sheet{
+  width:min(860px,100%);max-height:min(94vh,980px);
+  background:#fff;color:#101828;
+  border-radius:18px;
+  display:flex;flex-direction:column;
+  overflow:hidden;
+  box-shadow:0 18px 60px rgba(0,0,0,.35);
+  direction:rtl;
+}
+html:not(.zen-modern) .zen-scan-sheet{background:#171b30;color:#e8ecf6}
+.zen-scan-head{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid #e7ebf2}
+html:not(.zen-modern) .zen-scan-head{border-bottom-color:#2a3052}
+.zen-scan-title{font-size:15px;font-weight:800}
+.zen-scan-close{
+  width:34px;height:34px;border-radius:10px;border:0;cursor:pointer;
+  background:#f1f4f8;color:inherit;font-size:15px;
+  display:inline-flex;align-items:center;justify-content:center;
+}
+html:not(.zen-modern) .zen-scan-close{background:#252b47}
+.zen-scan-close:hover{background:#e5eaf2}
+.zen-scan-progress{padding:10px 18px;background:#eef4ff;border-bottom:1px solid #dbe6fb}
+html:not(.zen-modern) .zen-scan-progress{background:#1d2440;border-bottom-color:#2a3052}
+.zen-scan-progress-bar{height:6px;border-radius:99px;background:#2563eb;width:8%;transition:width .25s ease}
+.zen-scan-progress-text{font-size:11.5px;margin-top:6px;color:#37527a}
+html:not(.zen-modern) .zen-scan-progress-text{color:#a9bcdd}
+.zen-scan-body{padding:14px 18px;overflow-y:auto;-webkit-overflow-scrolling:touch;flex:1}
+.zen-scan-hint{font-size:11.5px;color:#6b7890;margin:10px 2px;line-height:1.9}
+html:not(.zen-modern) .zen-scan-hint{color:#93a0bb}
+.zen-scan-btn{
+  display:block;width:100%;text-align:center;
+  padding:13px 16px;border-radius:12px;border:1px solid #dbe1ea;
+  background:#f6f8fb;color:inherit;font-size:13.5px;font-weight:700;cursor:pointer;
+  margin-bottom:10px;transition:background .12s ease,transform .06s ease;
+}
+html:not(.zen-modern) .zen-scan-btn{background:#232945;border-color:#2f3660}
+.zen-scan-btn:hover{background:#eef1f7}
+html:not(.zen-modern) .zen-scan-btn:hover{background:#2a3153}
+.zen-scan-btn:active{transform:scale(.99)}
+.zen-scan-btn:disabled{opacity:.5;cursor:not-allowed}
+.zen-scan-btn.small{width:auto;display:inline-block;padding:9px 14px;font-size:12px;border-radius:10px}
+.zen-scan-primary{background:#2563eb !important;border-color:#2563eb !important;color:#fff !important}
+.zen-scan-primary:hover{background:#1d4fd8 !important}
+.zen-scan-go{background:#059669 !important;border-color:#059669 !important;color:#fff !important}
+.zen-scan-go:hover{background:#047857 !important}
+.zen-scan-thumb{position:relative;display:inline-block;margin:0 0 10px 10px}
+.zen-scan-thumb img{width:110px;height:82px;object-fit:cover;border-radius:10px;border:1px solid #dbe1ea;display:block}
+.zen-scan-thumb-rm{
+  position:absolute;top:-7px;left:-7px;width:22px;height:22px;border-radius:99px;
+  border:0;background:#dc2626;color:#fff;font-size:11px;cursor:pointer;
+  display:inline-flex;align-items:center;justify-content:center;
+}
+.zen-scan-meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:12px}
+.zen-scan-field{display:flex;flex-direction:column;gap:4px}
+.zen-scan-field label{font-size:10.5px;font-weight:700;color:#5d6b7e}
+html:not(.zen-modern) .zen-scan-field label{color:#93a0bb}
+.zen-scan-in{
+  width:100%;box-sizing:border-box;
+  padding:9px 10px;border-radius:10px;border:1px solid #dbe1ea;
+  background:#f6f8fb;color:inherit;font:inherit;font-size:12.5px;outline:none;
+}
+html:not(.zen-modern) .zen-scan-in{background:#232945;border-color:#2f3660}
+.zen-scan-in:focus{border-color:#2563eb;background:#fff}
+html:not(.zen-modern) .zen-scan-in:focus{background:#1a2040}
+.zen-scan-in.name{font-weight:700}
+.zen-scan-in.num{width:92px}
+.zen-scan-in.match{min-width:150px}
+.zen-scan-table-wrap{overflow-x:auto;border:1px solid #e7ebf2;border-radius:12px;margin-bottom:10px}
+html:not(.zen-modern) .zen-scan-table-wrap{border-color:#2a3052}
+.zen-scan-table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:560px}
+.zen-scan-table th{background:#f1f4f8;padding:9px 8px;text-align:right;font-size:10.5px;color:#5d6b7e;white-space:nowrap}
+html:not(.zen-modern) .zen-scan-table th{background:#20263f;color:#93a0bb}
+.zen-scan-table td{padding:7px 8px;border-top:1px solid #eef1f5;vertical-align:middle}
+html:not(.zen-modern) .zen-scan-table td{border-top-color:#262c4a}
+.zen-scan-linenum{white-space:nowrap;font-weight:700;direction:ltr;text-align:right}
+.zen-scan-rowdel{
+  border:0;border-radius:8px;padding:6px 10px;cursor:pointer;font:inherit;font-size:11px;
+  background:#fdecec;color:#b42318;
+}
+html:not(.zen-modern) .zen-scan-rowdel{background:#3a2430;color:#ff9d96}
+.zen-scan-totals{font-size:12px;font-weight:700;color:#37527a;margin:8px 2px}
+html:not(.zen-modern) .zen-scan-totals{color:#a9bcdd}
+.zen-scan-warn{font-size:11px;color:#92400e;background:#fef3c7;border-radius:10px;padding:9px 12px;margin-bottom:10px;line-height:1.8}
+html:not(.zen-modern) .zen-scan-warn{background:#372c17;color:#e8c479}
+.zen-scan-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.zen-scan-actions .zen-scan-btn{margin-bottom:0}
+.zen-scan-actions .zen-scan-primary{grid-column:1/-1}
+.zen-scan-raw{
+  white-space:pre-wrap;font-size:11.5px;line-height:1.9;max-height:44vh;overflow-y:auto;
+  background:#f6f8fb;border:1px solid #e7ebf2;border-radius:12px;padding:12px;margin-bottom:12px;
+}
+html:not(.zen-modern) .zen-scan-raw{background:#20263f;border-color:#2a3052}
+.zen-scan-toast{
+  position:fixed;bottom:78px;left:50%;transform:translate(-50%,14px);
+  background:#101828;color:#fff;font-size:12.5px;font-weight:600;
+  padding:11px 16px;border-radius:12px;z-index:99999;max-width:88vw;text-align:center;
+  opacity:0;transition:all .3s ease;pointer-events:none;line-height:1.8;
+}
+html.zen-modern .zen-scan-toast{background:#101828}
+.zen-scan-toast.show{opacity:1;transform:translate(-50%,0)}
+.zen-scan-toast.bad{background:#b42318}
+@media (max-width:640px){
+  .zen-scan-overlay{padding:0}
+  .zen-scan-sheet{width:100%;max-height:100vh;height:100%;border-radius:0}
+  .zen-scan-actions{grid-template-columns:1fr}
+  .zen-scan-actions .zen-scan-btn{grid-column:auto}
+  .zen-scan-actions .zen-scan-primary{grid-column:auto}
+}

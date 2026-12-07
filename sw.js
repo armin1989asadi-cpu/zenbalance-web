@@ -1,5 +1,5 @@
 /* Service Worker — Zenbalance (PWA آفلاین) */
-const CACHE = "zenbalance-v6";
+const CACHE = "zenbalance-v10";
 
 /* فایل‌های پوسته برنامه که در نصب اول پیش‌بارگذاری می‌شوند */
 const PRECACHE = [
@@ -37,6 +37,7 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(req)
         .then((res) => {
+          if (!res.ok) return res; // پاسخ خطا کش نمی‌شود
           const copy = res.clone();
           caches.open(CACHE).then((c) => c.put(req, copy));
           return res;
@@ -50,12 +51,13 @@ self.addEventListener("fetch", (event) => {
   }
 
   // ۲) دارایی‌های استاتیک Next.js و آیکون‌ها: اول کش (غیرقابل تغییر)
-  if (url.pathname.startsWith("/zenbalance-web/_next/static") || url.pathname.startsWith("/zenbalance-web/icons") || /\.(png|jpg|jpeg|svg|webp|woff2?|ttf)$/.test(url.pathname)) {
+  if (url.pathname.startsWith("/zenbalance-web/_next/static") || url.pathname.startsWith("/zenbalance-web/icons") || url.pathname.includes("/zenbalance-web/ocr/") || /\.(png|jpg|jpeg|svg|webp|woff2?|ttf)$/.test(url.pathname)) {
     event.respondWith(
       caches.match(req).then(
         (cached) =>
           cached ||
           fetch(req).then((res) => {
+            if (!res.ok) return res; // پاسخ خطا کش نمی‌شود تا کش مسموم نشود
             const copy = res.clone();
             caches.open(CACHE).then((c) => c.put(req, copy));
             return res;

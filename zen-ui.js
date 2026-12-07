@@ -929,6 +929,10 @@
         showToast("دکمه شناور نمایش داده شد");
       }));
     }
+    foot.appendChild(menuItemRow("اسکن فاکتور خرید", "تبدیل تصویر فاکتور به ورود انبار", function () {
+      ui.ov.remove();
+      window.zenOpenScanner();
+    }));
     foot.appendChild(menuItemRow("شخصی‌سازی نوار پایین", "انتخاب و ترتیب گزینه‌ها", function () {
       openNavCustomizer();
     }));
@@ -1004,6 +1008,8 @@
 
     if (sec === "dashboard") {
       function can(label) { var m = ACTION_MODULE[label]; return !m || moduleAllowed(m); }
+      /* اسکن فاکتور — اکشن هوشمند همیشه اول */
+      if (window.zenOpenScanner) push("اسکن فاکتور خرید", "شناسایی هوشمند تصویر فاکتور و ثبت در انبار", function () { window.zenOpenScanner(); });
       if (can("فاکتور فروش")) push("صدور فاکتور فروش", "مرحله بعد: فروش جدید", function () { runAction("فاکتور فروش"); }, "next");
       if (can("ثبت سریع فروش")) push("ثبت سریع فروش", "سریع‌ترین راه ثبت فروش", function () { runAction("ثبت سریع فروش"); });
       if (can("فاکتور خرید")) push("ثبت فاکتور خرید", "خرید جدید", function () { runAction("فاکتور خرید"); });
@@ -1025,6 +1031,7 @@
     }
 
     if (sec === "goods") {
+      if (window.zenOpenScanner) push("اسکن فاکتور خرید", "شناسایی هوشمند تصویر فاکتور و ثبت در انبار", function () { window.zenOpenScanner(); });
       mainBtn("جدید", "مرحله بعد: ثبت کالای جدید", "next");
       mainBtn("ورود از اکسل", "ورود گروهی کالاها");
       mainBtn("خروجی اکسل", "دریافت فایل اکسل");
@@ -1043,6 +1050,7 @@
     }
 
     /* بخش‌های دیگر: اقدامات واقعیِ همین صفحه + رفتن به داشبورد */
+    if (window.zenOpenScanner) push("اسکن فاکتور خرید", "شناسایی هوشمند تصویر فاکتور و ثبت در انبار", function () { window.zenOpenScanner(); });
     var seen = {};
     var pool = mainEl().querySelectorAll("button");
     Array.prototype.slice.call(pool).forEach(function (b) {

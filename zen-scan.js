@@ -1,0 +1,1138 @@
+/* ============================================================
+   Zenbalance — اسکن فاکتور خرید (OCR آفلاین) → ورود خودکار به انبار
+   - موتور OCR: tesseract.js (باندل محلی، بدون اینترنت) با زبان فارسی + انگلیسی
+   - تصویر با دوربین/گالری → پیش‌پردازش (بزرگ‌نمایی + سیاه‌وسفید هوشمند Otsu)
+   - استخراج هوشمند ردیف‌ها: نام کالا، تعداد، فی خرید، مبلغ کل
+     (پشتیبانی از ارقام فارسی/عربی/انگلیسی، جداکننده هزارگان، × و *)
+   - تطبیق فازی نام کالاها با کالاهای موجود (میانگین دیسی روی بای‌گرام)
+   - جدول بازبینی قابل ویرایش → «ثبت در انبار» (سند ورود کالا + به‌روزرسانی
+     قیمت خرید کالاهای موجود + ساخت کالاهای جدید) و «خروجی اکسل»
+   - مسیر موتور نسبت به محل همین اسکریپت ساخته می‌شود؛ روی GitHub Pages
+     (زیر‌مسیر)، داخل APK و روی لوکال‌هاست بدون تغییر کار می‌کند.
+   ============================================================ */
+(function () {
+  "use strict";
+
+  /* ---------- مسیر پایه (نسبت به خود اسکریپت) ---------- */
+  var scriptEl = document.currentScript || document.querySelector('script[src*="zen-scan"]');
+  var BASE = "/";
+  try {
+    if (scriptEl && scriptEl.src) BASE = scriptEl.src.replace(/zen-scan\.js.*$/, "");
+    if (!/^https?:/i.test(location.protocol) && !BASE) BASE = "/";
+  } catch (e) { BASE = "/"; }
+  var OCR_ROOT = BASE + "ocr";
+  var LANG_PATH = OCR_ROOT + "/lang";
+  var CORE_PATH = OCR_ROOT + "/core";
+  var WORKER_PATH = OCR_ROOT + "/worker.min.js";
+  var MAIN_PATH = OCR_ROOT + "/tesseract.min.js";
+
+  /* ---------- ابزار ذخیره ---------- */
+  function jget(k, d) { try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
+  function jset(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+
+  /* ---------- دسترسی کاربر (مطابق سامانه دسترسی ادمین) ---------- */
+  function accessLevel(key) {
+    var v = jget("zen_access", null);
+    if (!v) return 3; /* بدون دادهٔ دسترسی = ورود پیش‌فرض ادمین */
+    if (v.role === "admin") return 3;
+    var a = v.access || {};
+    var x = a[key] !== undefined ? a[key] : a[key.replace(/-/g, "_")];
+    if (typeof x === "number") return x;
+    if (x && typeof x === "object" && typeof x.level === "number") return x.level;
+    return 0;
+  }
+  function canScan() { return accessLevel("doc-enter") >= 2 || accessLevel("products") >= 2; }
+  function isAdmin() { var v = jget("zen_access", null); return !v || v.role === "admin"; }
+
+  /* ---------- API کمکی ---------- */
+  function api(method, url, body) {
+    return fetch(url, {
+      method: method,
+      headers: body ? { "Content-Type": "application/json" } : undefined,
+      body: body ? JSON.stringify(body) : undefined
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) throw new Error(j && j.error ? j.error : "خطای ارتباط با موتور محلی");
+        return j;
+      });
+    });
+  }
+
+  /* ---------- تاریخ جلالی (الگوریتم استاندارد) ---------- */
+  function div(a, b) { return ~~(a / b); }
+  function mod(a, b) { return a - ~~(a / b) * b; }
+  function g2j(gy, gm, gd) {
+    var g_d_m = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+    var gy2 = (gm > 2) ? (gy + 1) : gy;
+    var days = 355666 + (365 * gy) + ~~div(gy2 + 3, 4) - ~~div(gy2 + 99, 100) + ~~div(gy2 + 399, 400) + gd + g_d_m[gm - 1];
+    var jy = -1595 + (33 * ~~div(days, 12053));
+    days %= 12053;
+    jy += 4 * ~~div(days, 1461);
+    days %= 1461;
+    if (days > 365) { jy += ~~div(days - 1, 365); days = (days - 1) % 365; }
+    var jm, jd;
+    if (days < 186) { jm = 1 + ~~div(days, 31); jd = 1 + mod(days, 31); }
+    else { jm = 7 + ~~div(days - 186, 30); jd = 1 + mod(days - 186, 30); }
+    return { jy: jy, jm: jm, jd: jd };
+  }
+  function pad2(n) { return n < 10 ? "0" + n : "" + n; }
+  function todayJalaliStr() {
+    var d = new Date();
+    var j = g2j(d.getFullYear(), d.getMonth() + 1, d.getDate());
+    return j.jy + "/" + pad2(j.jm) + "/" + pad2(j.jd);
+  }
+  function validJalaliStr(s) {
+    var m = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(String(s || "").trim());
+    if (!m) return false;
+    return +m[2] >= 1 && +m[2] <= 12 && +m[3] >= 1 && +m[3] <= 31;
+  }
+
+  /* ============================================================
+     نویسه‌گردانی و نرمال‌سازی
+     ============================================================ */
+  var FA_DIGITS = "۰۱۲۳۴۵۶۷۸۹", AR_DIGITS = "٠١٢٣٤٥٦٧٨٩";
+  function normalizeDigits(s) {
+    return String(s)
+      .replace(/[۰-۹]/g, function (d) { return String(FA_DIGITS.indexOf(d)); })
+      .replace(/[٠-٩]/g, function (d) { return String(AR_DIGITS.indexOf(d)); });
+  }
+  function normText(s) {
+    return normalizeDigits(String(s || ""))
+      .replace(/[ي]/g, "ی").replace(/[ك]/g, "ک").replace(/[ۀة]/g, "ه")
+      .replace(/[أإآ]/g, "ا").replace(/[ؤ]/g, "و").replace(/[ئ]/g, "ی")
+      .replace(/\u200c/g, " ")
+      .replace(/[\u064B-\u065F\u0670]/g, "")
+      .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+  function normName(s) {
+    return normText(s)
+      .replace(/[«»"()\[\]{}.,،؛:;!\-_=+*\/\\|#@$%^&~<>؟?]/g, " ")
+      .replace(/\b(عدد|دانگی|بسته|کارتن|کیلو|کیلومتر|گرم|لیتر|متر|حجم|واحد)\b/g, " ")
+      .replace(/\s+/g, " ").trim();
+  }
+  function toNumber(s) {
+    var t = normalizeDigits(String(s == null ? "" : s))
+      .replace(/[,٬\s\u066c]/g, "")
+      .replace(/[٫]/g, ".");
+    if (!/^-?\d+(\.\d+)?$/.test(t)) return NaN;
+    return parseFloat(t);
+  }
+  function fmt(n) {
+    if (!isFinite(n)) return "—";
+    return n.toLocaleString("en-US");
+  }
+
+  /* ============================================================
+     نویسه‌گر بای‌گرام برای تطبیق فازی نام کالاها
+     ============================================================ */
+  function bigrams(s) {
+    s = normName(s).replace(/\s+/g, "");
+    var out = [];
+    for (var i = 0; i < s.length - 1; i++) out.push(s.substr(i, 2));
+    return out;
+  }
+  function dice(a, b) {
+    var A = bigrams(a), B = bigrams(b);
+    if (!A.length || !B.length) return 0;
+    var map = {};
+    A.forEach(function (g) { map[g] = (map[g] || 0) + 1; });
+    var hit = 0;
+    B.forEach(function (g) { if (map[g] > 0) { hit++; map[g]--; } });
+    return (2 * hit) / (A.length + B.length);
+  }
+
+  /* ============================================================
+     موتور OCR (باندل محلی — کاملاً آفلاین)
+     ============================================================ */
+  var tessWorker = null, tessLangs = "fas+eng";
+  function loadScriptOnce(src) {
+    return new Promise(function (res, rej) {
+      var s = document.createElement("script");
+      s.src = src; s.async = true;
+      s.onload = res; s.onerror = function () { rej(new Error("بارگیری موتور OCR ناموفق بود: " + src)); };
+      document.head.appendChild(s);
+    });
+  }
+  function ensureOcr(onLog) {
+    var p = Promise.resolve();
+    if (!window.Tesseract) p = p.then(function () { onLog && onLog("آماده‌سازی موتور شناسایی…"); return loadScriptOnce(MAIN_PATH); });
+    return p.then(function () {
+      if (tessWorker) return tessWorker;
+      onLog && onLog("راه‌اندازی موتور شناسایی فارسی…");
+      return window.Tesseract.createWorker(tessLangs, 1, {
+        workerPath: WORKER_PATH,
+        corePath: CORE_PATH,
+        langPath: LANG_PATH,
+        gzip: true,
+        logger: function (m) {
+          if (m && m.status && onLog) {
+            if (m.status.indexOf("recognizing") >= 0) onLog("در حال شناسایی متن… " + Math.round((m.progress || 0) * 100) + "٪");
+            else if (m.status.indexOf("loading") >= 0) onLog("بارگیری دادهٔ زبان… " + Math.round((m.progress || 0) * 100) + "٪");
+            else if (m.status.indexOf("initializing") >= 0) onLog("آماده‌سازی موتور…");
+          }
+        }
+      }).then(function (w) {
+        tessWorker = w;
+        return w.setParameters({
+          tessedit_pageseg_mode: "6", /* یک بلوک یکنواخت متن — مناسب جدول فاکتور */
+          user_defined_dpi: "300"     /* بدون DPI، موتور متن را به‌هم‌ریخته می‌خواند؛
+                                         فاصله‌های اینتروردی دست‌نخورده می‌ماند (۰) */
+        }).then(function () { return w; });
+      });
+    });
+  }
+
+  /* ---------- پیش‌پردازش تصویر: مقیاس‌بندی + خاکستری ----------
+     توجه: باینری‌سازی دستی طبق مستندات رسمی Tesseract کیفیت را کم می‌کند
+     (Tesseract خودش آستانه‌گذاری داخلی انجام می‌دهد)؛ فقط خاکستری + مقیاس. */
+  function preprocess(img) {
+    var maxW = 1800, minW = 1000;
+    var w = img.naturalWidth || img.width || 800;
+    var h = img.naturalHeight || img.height || 600;
+    var scale = w < minW ? (minW / w) : (w > maxW ? maxW / w : 1);
+    var cw = Math.round(w * scale), ch = Math.round(h * scale);
+    var c = document.createElement("canvas");
+    c.width = cw; c.height = ch;
+    var ctx = c.getContext("2d", { willReadFrequently: true });
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cw, ch);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, 0, 0, cw, ch);
+    try {
+      var im = ctx.getImageData(0, 0, cw, ch);
+      var d = im.data;
+      for (var i = 0; i < d.length; i += 4) {
+        var g = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) | 0;
+        d[i] = d[i + 1] = d[i + 2] = g;
+      }
+      ctx.putImageData(im, 0, 0);
+    } catch (e) { /* اگر خواندن پیکسل ممکن نشد، تصویر اصلی استفاده می‌شود */ }
+    return c;
+  }
+
+  function fileToImage(file) {
+    return new Promise(function (res, rej) {
+      var fr = new FileReader();
+      fr.onload = function () {
+        var img = new Image();
+        img.onload = function () { res(img); };
+        img.onerror = function () { rej(new Error("باز کردن تصویر ناموفق بود")); };
+        img.src = fr.result;
+      };
+      fr.onerror = function () { rej(new Error("خواندن فایل ناموفق بود")); };
+      fr.readAsDataURL(file);
+    });
+  }
+
+  /* ============================================================
+     تحلیل‌گر متن فاکتور — استخراج ردیف‌ها با الگو و استدلال
+     ============================================================ */
+  var NOISE_WORDS = ["شرح کالا", "شرح جنس", "شرح اجناس", "نام کالا", "شرح", "ردیف", "تعداد", "مقدار", "فی", "قیمت واحد", "قیمت کل", "مبلغ کل", "مبلغ فاکتور",
+    "جمع کل", "جمع فاکتور", "جمع", "قابل پرداخت", "مبلغ قابل پرداخت", "مانده", "پرداخت شد", "نقدی", "اعتباری", "تخفیف", "مالیات", "ارزش افزوده",
+    "فاکتور فروش", "فاکتور خرید", "فاکتور", "صورتحساب", "رسید", "خریدار", "فروشنده", "تامین", "تأمین", "امضا", "امضاء", "مهر",
+    "شماره فاکتور", "شماره", "سریال", "تاریخ", "ساعت", "تلفن", "همراه", "موبایل", "آدرس", "نشانی", "کد پستی", "کدملی", "کد ملی",
+    "فروشگاه", "فروشگاهی", "هایپر", "مارکت", "سوپر", "با تشکر", "تشکر", "خوش آمدید", "مرسی", "لطفا", "وارونگی", "بااحتساب", "بدون احتساب",
+    "واحد", "فی واحد", "مقدار بسته", "بارکد", "بانک", "کارت", "نام مشتری", "مشتری", "تحویل", "راننده", "پلاک", "شماره بار"];
+  var TOTAL_WORDS = ["جمع کل", "جمع فاکتور", "مبلغ قابل پرداخت", "قابل پرداخت", "مبلغ نهایی", "جمع نهایی", "مبلغ کل فاکتور", "مبلغ فاکتور", "جمع کل فاکتور"];
+  var SUBTOTAL_WORDS = ["جمع اقلام", "جمع کل اقلام"];
+  var TAX_WORDS = ["مالیات", "ارزش افزوده"], DISCOUNT_WORDS = ["تخفیف"];
+  /* خطوط اطلاعات سرصفحهٔ فاکتور — هرگز ردیف کالا نیستند (حتی اگر عدد دارند).
+     واژه‌های مبهمی که می‌توانند نام کالا باشند (میز، صندوق، سری…) عمداً حذف شده‌اند. */
+  var META_WORDS = ["شماره فاکتور", "شماره", "سریال", "تاریخ", "ساعت", "تلفن", "همراه", "موبایل", "فکس",
+    "کد پستی", "کدملی", "کد ملی", "کد کاربر", "پیگیری", "خریدار", "فروشنده", "مشتری", "تأمین‌کننده", "تامین کننده",
+    "آدرس", "نشانی", "تحویل", "راننده", "اپراتور", "شماره بار"];
+
+  function isNoiseLine(line) {
+    var t = normText(line);
+    if (!t) return true;
+    if (t.length < 4 && !/\d/.test(t)) return true;
+    var low = t.toLowerCase();
+    for (var i = 0; i < NOISE_WORDS.length; i++) {
+      var w = NOISE_WORDS[i];
+      if (t.indexOf(w) >= 0 && !/\d/.test(t.replace(/[۰-۹٠-٩]/g, function (d) { return FA_DIGITS.indexOf(d) >= 0 ? String(FA_DIGITS.indexOf(d)) : d; }))) {
+        /* خط فقط کلمات کلیدی بدون ردیف عددی جدول */
+        var nums = extractNumbers(t);
+        if (nums.length === 0) return true;
+      }
+    }
+    return false;
+  }
+
+  function extractNumbers(line) {
+    /* اعداد با جداکنندهٔ هزارگان (فارسی/انگلیسی) — جدا از اعشار */
+    var out = [], re = /(\d{1,3}(?:[,٬]\d{3})+(?:\.\d+)?|\d+\.\d+|\d+)/g;
+    var t = normalizeDigits(line);
+    var m;
+    while ((m = re.exec(t))) {
+      var v = toNumber(m[1]);
+      if (isFinite(v)) out.push({ raw: m[1], v: v, idx: m.index });
+    }
+    return out;
+  }
+
+  function looksLikeDate(line) {
+    return /\b1[234]\d{2}\s*\/\s*\d{1,2}\s*\/\s*\d{1,2}\b/.test(normalizeDigits(line).replace(/\s+/g, ""));
+  }
+  function looksLikePhone(n) { return n >= 9000000000 && n <= 9999999999; }
+
+  /* تشخیص «تعداد × فی = مبلغ» در ردیف‌های عددی */
+  function inferRow(nums) {
+    /* nums: [{v, idx}] به ترتیب ظهور؛ خروجی شامل firstUsed = اندیسِ نخستین عددِ
+       مصرف‌شده در ردیف تا نام کالا قبل از آن بریده شود */
+    if (!nums.length) return null;
+    var n = nums;
+    var eq = function (a, b) { return Math.abs(a - b) <= Math.max(2, b * 0.03); };
+    function tryTriple(q, p, tt) { return q > 0 && p > 0 && tt > 0 && eq(q * p, tt); }
+    /* بازیابی هوشمند: اگر مبلغ بر فی بخش‌پذیر باشد، تعداد = مبلغ ÷ فی
+       (حالت رایج وقتی دو ستون عدد در OCR به هم چسبیده‌اند) */
+    function recoverQty(p, tt) {
+      if (p > 0 && tt > 0 && tt % p === 0) {
+        var q = tt / p;
+        if (q > 0 && q <= 1000) return q;
+      }
+      return null;
+    }
+    if (n.length >= 3) {
+      var last3 = n.slice(-3);
+      if (tryTriple(last3[0].v, last3[1].v, last3[2].v)) return { qty: last3[0].v, price: last3[1].v, total: last3[2].v, ok: true, firstUsed: n.length - 3 };
+      if (tryTriple(last3[1].v, last3[2].v, last3[0].v)) return { qty: last3[1].v, price: last3[2].v, total: last3[0].v, ok: true, firstUsed: n.length - 3 };
+      var rq = recoverQty(last3[1].v, last3[2].v);
+      if (rq !== null) return { qty: rq, price: last3[1].v, total: last3[2].v, ok: true, firstUsed: n.length - 3 };
+      rq = recoverQty(last3[2].v, last3[0].v);
+      if (rq !== null) return { qty: rq, price: last3[2].v, total: last3[0].v, ok: true, firstUsed: n.length - 3 };
+      /* سه عدد بدون تطابق: تعداد، فی، مبلغ را همان‌طور می‌پذیریم */
+      return { qty: last3[0].v, price: last3[1].v, total: last3[2].v, ok: false, firstUsed: n.length - 3 };
+    }
+    if (n.length === 2) {
+      var a = n[0].v, b = n[1].v;
+      if (a > 0 && b > 0 && eq(a * b, b)) return { qty: a, price: b / a, total: b, ok: true, firstUsed: 0 };
+      if (a > 0 && b > 0 && eq(a * b, a)) return { qty: b, price: a / b, total: a, ok: true, firstUsed: 0 };
+      if (b > a) {
+        /* دو عدد: «فی، مبلغ کل» چسبیده یا جدا — تعداد = مبلغ ÷ فی */
+        var q2 = recoverQty(a, b);
+        if (q2 !== null) {
+          /* اگر فی واقع‌نما باشد (≥۱۰۰) تعداد محاسبه‌شده قابل اعتماد است؛
+             وگرنه a را تعداد و b÷a را فی می‌گیریم */
+          if (a >= 100) return { qty: q2, price: a, total: b, ok: true, firstUsed: 0 };
+          return { qty: a, price: b / a, total: b, ok: true, firstUsed: 0 };
+        }
+        return { qty: 1, price: a, total: b, ok: false, firstUsed: 0 };
+      }
+      var q3 = recoverQty(b, a);
+      if (q3 !== null) return { qty: q3, price: b, total: a, ok: true, firstUsed: 0 };
+      return { qty: 1, price: b, total: a, ok: false, firstUsed: 0 };
+    }
+    var v0 = n[0].v;
+    if (v0 > 0) return { qty: 1, price: v0, total: v0, ok: false, firstUsed: 0 };
+    return null;
+  }
+
+  /* نام کالا = متنِ پیش از نخستین عددِ مصرف‌شدهٔ ردیف
+     (اعداد داخل نام — مثل «۲۵۰ گرمی» یا «۱۰ کیلویی» — حفظ می‌شوند) */
+  function nameFrom(line, nums, firstUsed) {
+    var t = normalizeDigits(line);
+    var cut = (nums.length && nums.length > (firstUsed || 0)) ? nums[Math.max(0, firstUsed || 0)].idx : t.length;
+    var nm = normText(t.slice(0, cut));
+    nm = nm.replace(/[|│┌┐└┘─═]+/g, " ").replace(/\s+/g, " ").trim();
+    nm = nm.replace(/^[\s×x*.\-—ـ:،,]+/, "").replace(/[\s×x*:،,]+$/, "").trim();
+    /* حذف لقمه‌های لاتین کوتاهِ زائد (خرابی OCR مثل leo/Foo) وقتی متن فارسی موجود است */
+    var toks = nm.split(" ").filter(Boolean);
+    if (toks.length > 1) {
+      var hasFa = toks.some(function (w) { return /[\u0600-\u06FF]/.test(w); });
+      if (hasFa) {
+        toks = toks.filter(function (w) {
+          if (/^[A-Za-z]{1,4}$/.test(w)) return false;
+          return true;
+        });
+      }
+      nm = toks.join(" ");
+    }
+    return nm;
+  }
+
+  function splitNameQty(line) {
+    /* نام از ابتدای خط جدا می‌شود؛ اگر خط با «تعداد واحد نام …» شروع شود تعداد ابتدایی است */
+    var t = normalizeDigits(line);
+    var m = /^(\d{1,4}(?:\.\d+)?)\s*[x×*]\s*(.+)$/.exec(t.trim());
+    if (m) return { leadingQty: parseFloat(m[1]), rest: m[2] };
+    m = /^(\d{1,4}(?:\.\d+)?)\s+(?:عدد|دانه|قلم|بسته|کارتن|جین)\s+(.+)$/.exec(t.trim());
+    if (m) return { leadingQty: parseFloat(m[1]), rest: m[2] };
+    return null;
+  }
+
+  function cleanItemName(line, nums) {
+    var t = normText(line);
+    /* حذف اعداد و علامت‌های جدول از انتهای خط */
+    var name = t;
+    if (nums.length) {
+      var lastIdx = nums[nums.length - 1].idx;
+      var end = lastIdx;
+      /* شروع نام: بعد از آخرین عددِ پیش از بلوک عددی انتهایی */
+      var firstNumIdx = nums[0].idx;
+      var head = t.slice(0, firstNumIdx).replace(/[\s×x*=\-:،,|.]+$/g, "");
+      name = head;
+    }
+    name = name.replace(/[|│┌┐└┘─═]+/g, " ").replace(/\s+/g, " ").trim();
+    name = name.replace(/^[\d\s×x*.\-—ـ]+/, "").trim();
+    if (name.length < 2) name = "";
+    return name;
+  }
+
+  function parseInvoiceText(text) {
+    var lines = String(text || "").split(/\r?\n/);
+    var items = [], invoiceTotal = null, subtotal = null, tax = null, discount = null;
+    var seen = new Set();
+    lines.forEach(function (raw) {
+      if (!raw || !raw.trim()) return;
+      var line = normText(raw);
+      if (!line) return;
+      /* تاریخ سرصفحه — کل خط نادیده گرفته می‌شود */
+      if (looksLikeDate(line)) return;
+      /* خطوط اطلاعاتی (شماره فاکتور، تلفن، خریدار و…) حتی با عدد ردیف نیستند */
+      for (var wi = 0; wi < META_WORDS.length; wi++) {
+        if (line.indexOf(META_WORDS[wi]) >= 0) return;
+      }
+      var isTotalLine = TOTAL_WORDS.some(function (w) { return line.indexOf(w) >= 0; });
+      var isSubLine = SUBTOTAL_WORDS.some(function (w) { return line.indexOf(w) >= 0; });
+      var isTax = TAX_WORDS.some(function (w) { return line.indexOf(w) >= 0; });
+      var isDisc = DISCOUNT_WORDS.some(function (w) { return line.indexOf(w) >= 0; });
+      var nums = extractNumbers(line).filter(function (x) { return !looksLikePhone(x.v); });
+      if (isTotalLine && nums.length) {
+        var last = nums[nums.length - 1].v;
+        if (invoiceTotal === null || last > invoiceTotal) invoiceTotal = last;
+        return;
+      }
+      if (isSubLine && nums.length) { subtotal = nums[nums.length - 1].v; return; }
+      /* «جمع اقلام» با متن خراب‌شده (مثلاً «go> اقلام») — واژهٔ اقلام + تک‌عدد */
+      if (!isSubLine && line.indexOf("اقلام") >= 0 && nums.length === 1 && !isTotalLine) {
+        subtotal = nums[0].v;
+        return;
+      }
+      if (isTax && nums.length && !isTotalLine) { tax = (tax || 0) + nums[nums.length - 1].v; return; }
+      if (isDisc && nums.length && !isTotalLine) { discount = (discount || 0) + nums[nums.length - 1].v; return; }
+      if (isNoiseLine(line)) return;
+      if (!nums.length) return;
+      var lead = splitNameQty(line);
+      var row;
+      if (lead && lead.rest) {
+        var rn = extractNumbers(lead.rest).filter(function (x) { return !looksLikePhone(x.v); });
+        var inf = inferRow(rn);
+        row = inf ? { name: nameFrom(lead.rest, rn, inf.firstUsed), qty: lead.leadingQty, price: inf.price, total: inf.qty * lead.leadingQty, ok: inf.ok } : null;
+        if (row && !rn.length) row = { name: normText(lead.rest), qty: lead.leadingQty, price: 0, total: 0, ok: false };
+      } else {
+        var inf2 = inferRow(nums);
+        if (!inf2) return;
+        var nm = nameFrom(line, nums, inf2.firstUsed);
+        if (!nm) return;
+        row = { name: nm, qty: inf2.qty, price: inf2.price, total: inf2.total, ok: inf2.ok };
+      }
+      if (!row || !row.name || row.name.length < 2) return;
+      /* نام تکراری → جمع تعداد */
+      var key = normName(row.name).toLowerCase();
+      if (seen.has(key)) {
+        var prev = items.filter(function (r) { return normName(r.name).toLowerCase() === key; })[0];
+        if (prev) { prev.qty += row.qty; prev.total = prev.qty * prev.price; return; }
+      }
+      seen.add(key);
+      items.push(row);
+    });
+    return { items: items, invoiceTotal: invoiceTotal, subtotal: subtotal, tax: tax, discount: discount };
+  }
+
+  /* ============================================================
+     سازندهٔ XLSX (بدون وابستگی — ZIP ذخیره‌شده + XML شیت RTL)
+     ============================================================ */
+  var CRC_TABLE = (function () {
+    var t = new Uint32Array(256);
+    for (var n = 0; n < 256; n++) {
+      var c = n;
+      for (var k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+  function crc32(buf) {
+    var c = 0xFFFFFFFF;
+    for (var i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  function zipStore(files) {
+    var enc = new TextEncoder();
+    var chunks = [], central = [], offset = 0;
+    files.forEach(function (f) {
+      var nameB = enc.encode(f.name);
+      var dataB = f.data instanceof Uint8Array ? f.data : new Uint8Array(f.data);
+      var crc = crc32(dataB);
+      /* سرآیند محلی (۳۰ بایت) + نام + داده */
+      var head = new Uint8Array(30 + nameB.length);
+      var dv = new DataView(head.buffer);
+      dv.setUint32(0, 0x04034b50, true);
+      dv.setUint16(4, 20, true);        /* نسخهٔ لازم */
+      dv.setUint16(6, 0x0800, true);    /* نام‌های UTF-8 */
+      dv.setUint16(8, 0, true);         /* روش ذخیره (بدون فشرده‌سازی) */
+      dv.setUint16(10, 0, true);        /* زمان */
+      dv.setUint16(12, 0, true);        /* تاریخ */
+      dv.setUint32(14, crc, true);
+      dv.setUint32(18, dataB.length, true);
+      dv.setUint32(22, dataB.length, true);
+      dv.setUint16(26, nameB.length, true);
+      dv.setUint16(28, 0, true);
+      head.set(nameB, 30);
+      var raw = new Uint8Array(head.length + dataB.length);
+      raw.set(head, 0); raw.set(dataB, head.length);
+      chunks.push(raw);
+      /* سرآیند مرکزی (۴۶ بایت) + نام */
+      var c = new Uint8Array(46 + nameB.length);
+      var dv2 = new DataView(c.buffer);
+      dv2.setUint32(0, 0x02014b50, true);
+      dv2.setUint16(4, 20, true);
+      dv2.setUint16(6, 20, true);
+      dv2.setUint16(8, 0x0800, true);
+      dv2.setUint16(10, 0, true);
+      dv2.setUint16(12, 0, true);
+      dv2.setUint16(14, 0, true);
+      dv2.setUint32(16, crc, true);
+      dv2.setUint32(20, dataB.length, true);
+      dv2.setUint32(24, dataB.length, true);
+      dv2.setUint16(28, nameB.length, true);
+      dv2.setUint16(30, 0, true);
+      dv2.setUint16(32, 0, true);
+      dv2.setUint16(34, 0, true);
+      dv2.setUint16(36, 0, true);
+      dv2.setUint32(38, 0, true);
+      dv2.setUint32(42, offset, true);
+      c.set(nameB, 46);
+      central.push(c);
+      offset += raw.length;
+    });
+    var centralLen = 0;
+    central.forEach(function (c) { centralLen += c.length; });
+    var end = new Uint8Array(22);
+    var dv3 = new DataView(end.buffer);
+    dv3.setUint32(0, 0x06054b50, true);
+    dv3.setUint16(8, files.length, true);
+    dv3.setUint16(10, files.length, true);
+    dv3.setUint32(12, centralLen, true);
+    dv3.setUint32(16, offset, true);
+    var all = chunks.concat(central, [end]);
+    var total = 0; all.forEach(function (c) { total += c.length; });
+    var out = new Uint8Array(total), pos = 0;
+    all.forEach(function (c) { out.set(c, pos); pos += c.length; });
+    return out;
+  }
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+  function colRef(i) {
+    var s = "";
+    i++;
+    while (i > 0) { var m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = ~~((i - 1) / 26); }
+    return s;
+  }
+  function sheetXml(rows) {
+    var maxC = 0;
+    rows.forEach(function (r) { if (r.length > maxC) maxC = r.length; });
+    var xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      '<sheetViews><sheetView rightToLeft="1" workbookViewId="0"/></sheetViews>' +
+      '<sheetFormatPr defaultRowHeight="18"/>' +
+      '<sheetData>';
+    rows.forEach(function (r, ri) {
+      xml += '<row r="' + (ri + 1) + '">';
+      for (var c = 0; c < r.length; c++) {
+        var v = r[c], ref = colRef(c) + (ri + 1);
+        if (typeof v === "number" && isFinite(v)) {
+          xml += '<c r="' + ref + '"><v>' + v + '</v></c>';
+        } else {
+          xml += '<c r="' + ref + '" t="inlineStr"><is><t xml:space="preserve">' + esc(v) + '</t></is></c>';
+        }
+      }
+      xml += '</row>';
+    });
+    xml += '</sheetData></worksheet>';
+    return xml;
+  }
+  function buildXlsx(sheets) {
+    var enc = new TextEncoder();
+    var files = [];
+    files.push({ name: "[Content_Types].xml", data: enc.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' + sheets.map(function (s, i) { return '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'; }).join("") + '</Types>') });
+    files.push({ name: "_rels/.rels", data: enc.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>') });
+    files.push({ name: "xl/workbook.xml", data: enc.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' + sheets.map(function (s, i) { return '<sheet name="' + esc(s.name) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>'; }).join("") + '</sheets></workbook>') });
+    files.push({ name: "xl/_rels/workbook.xml.rels", data: enc.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + sheets.map(function (s, i) { return '<Relationship Id="rId' + (i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>'; }).join("") + '</Relationships>') });
+    sheets.forEach(function (s, i) {
+      files.push({ name: "xl/worksheets/sheet" + (i + 1) + ".xml", data: enc.encode(sheetXml(s.rows)) });
+    });
+    return new Blob([zipStore(files)], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  }
+  function downloadBlob(blob, name) {
+    if (window.AndroidBridge && window.AndroidBridge.saveFile) {
+      blob.arrayBuffer().then(function (ab) {
+        var b = new Uint8Array(ab), out = "";
+        for (var i = 0; i < b.length; i += 32768) out += String.fromCharCode.apply(null, Array.from(b.subarray(i, i + 32768)));
+        window.AndroidBridge.saveFile(name, btoa(out));
+      });
+      return;
+    }
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+  }
+
+  /* ============================================================
+     رابط کاربری اسکن
+     ============================================================ */
+  var ov = null;
+  var state = { images: [], rows: [], products: [], stores: [], persons: [], meta: null, rawText: "" };
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function toast(msg, bad) {
+    var t = el("div", "zen-scan-toast" + (bad ? " bad" : ""), msg);
+    document.body.appendChild(t);
+    setTimeout(function () { t.classList.add("show"); }, 20);
+    setTimeout(function () { t.classList.remove("show"); setTimeout(function () { t.remove(); }, 400); }, 3400);
+  }
+
+  function buildOverlay() {
+    var o = el("div", "zen-scan-overlay");
+    var sheet = el("div", "zen-scan-sheet");
+    o.appendChild(sheet);
+
+    var head = el("div", "zen-scan-head");
+    var ttl = el("div", "zen-scan-title", "اسکن فاکتور خرید");
+    var x = el("button", "zen-scan-close");
+    x.type = "button"; x.setAttribute("aria-label", "بستن");
+    x.textContent = "✕";
+    x.addEventListener("click", function () { closeScanner(); });
+    head.appendChild(ttl); head.appendChild(x);
+    sheet.appendChild(head);
+
+    var prog = el("div", "zen-scan-progress");
+    prog.style.display = "none";
+    var progBar = el("div", "zen-scan-progress-bar");
+    var progText = el("div", "zen-scan-progress-text", "");
+    prog.appendChild(progBar); prog.appendChild(progText);
+    sheet.appendChild(prog);
+
+    var body = el("div", "zen-scan-body");
+    sheet.appendChild(body);
+
+    o.addEventListener("click", function (e) { if (e.target === o) closeScanner(); });
+    document.body.appendChild(o);
+    return { ov: o, sheet: sheet, body: body, prog: prog, progBar: progBar, progText: progText };
+  }
+
+  function setProgress(text, pct) {
+    if (!ui) return;
+    if (text == null) { ui.prog.style.display = "none"; return; }
+    ui.prog.style.display = "";
+    ui.progText.textContent = text;
+    ui.progBar.style.width = (pct == null ? 8 : Math.max(4, Math.min(100, pct))) + "%";
+  }
+
+  /* ---------- صفحهٔ ۱: انتخاب تصویر ---------- */
+  function renderPicker() {
+    var b = ui.body;
+    b.innerHTML = "";
+    state.images.forEach(function (im, i) {
+      var thumb = el("div", "zen-scan-thumb");
+      var img = el("img");
+      img.src = im.dataUrl;
+      thumb.appendChild(img);
+      var rm = el("button", "zen-scan-thumb-rm");
+      rm.type = "button"; rm.textContent = "✕";
+      rm.addEventListener("click", function () { state.images.splice(i, 1); renderPicker(); });
+      thumb.appendChild(rm);
+      b.appendChild(thumb);
+    });
+
+    var pick = el("button", "zen-scan-btn zen-scan-primary");
+    pick.type = "button";
+    pick.innerHTML = "📷 انتخاب یا گرفتن تصویر فاکتور";
+    pick.addEventListener("click", function () { fileInput.click(); });
+    b.appendChild(pick);
+
+    var hint = el("div", "zen-scan-hint", "تصویر باید واضح، صاف و پرنور باشد؛ همهٔ ردیف‌ها داخل کادر تصویر باشند. هر تعداد صفحه می‌توانید اضافه کنید.");
+    b.appendChild(hint);
+
+    var start = el("button", "zen-scan-btn zen-scan-go");
+    start.type = "button";
+    start.textContent = "شروع شناسایی هوشمند";
+    start.disabled = !state.images.length;
+    start.addEventListener("click", function () { runScan().catch(function (e) { setProgress(null); toast(e.message || String(e), true); }); });
+    b.appendChild(start);
+  }
+
+  var fileInput = null;
+  function ensureInput() {
+    if (fileInput) return;
+    fileInput = el("input");
+    fileInput.type = "file";
+    fileInput.accept = "image/*";
+    fileInput.multiple = true;
+    fileInput.style.display = "none";
+    fileInput.setAttribute("capture", "environment"); /* دوربین در موبایل */
+    fileInput.addEventListener("change", function () {
+      var fs = Array.prototype.slice.call(fileInput.files || []);
+      fileInput.value = "";
+      if (!fs.length) return;
+      Promise.all(fs.map(function (f) {
+        return fileToImage(f).then(function (img) {
+          var c = preprocess(img);
+          return { dataUrl: c.toDataURL("image/jpeg", 0.92), canvas: c };
+        });
+      })).then(function (imgs) {
+        state.images = state.images.concat(imgs);
+        renderPicker();
+      }).catch(function (e) { toast(e.message || String(e), true); });
+    });
+    document.body.appendChild(fileInput);
+  }
+
+  /* ---------- اجرای OCR روی همهٔ تصاویر ---------- */
+  function runScan() {
+    if (!state.images.length) return Promise.resolve();
+    return ensureOcr(function (t) { setProgress(t, 10); }).then(function (worker) {
+      var allRows = [], allText = "";
+      var i = 0;
+      function next() {
+        if (i >= state.images.length) return Promise.resolve();
+        var img = state.images[i];
+        i++;
+        setProgress("شناسایی صفحهٔ " + i + " از " + state.images.length + "…", 10 + (i / state.images.length) * 80);
+        return worker.recognize(img.canvas).then(function (res) {
+          var d = res && res.data ? res.data : {};
+          allText += (d.text || "") + "\n";
+          var parsed = parseInvoiceText(d.text || "");
+          allRows = allRows.concat(parsed.items);
+          if (parsed.invoiceTotal != null) state.invoiceTotal = parsed.invoiceTotal;
+          if (parsed.subtotal != null) state.subtotal = parsed.subtotal;
+          if (parsed.tax != null) state.tax = (state.tax || 0) + parsed.tax;
+          if (parsed.discount != null) state.discount = (state.discount || 0) + parsed.discount;
+          return next();
+        });
+      }
+      return next().then(function () {
+        state.rawText = allText;
+        setProgress("تطبیق کالاها با انبار…", 92);
+        return loadContext();
+      }).then(function () {
+        var rows = allRows.map(function (r) { return buildRow(r); });
+        matchRows(rows);
+        state.rows = rows;
+        setProgress(null);
+        if (!rows.length) {
+          toast("ردیف قابل شناسایی پیدا نشد — تصویر واضح‌تر بگیرید یا از «خروجی اکسل» دستی استفاده کنید", true);
+          renderRaw();
+        } else {
+          renderReview();
+        }
+      });
+    });
+  }
+
+  /* ---------- بارگیری انبار، اشخاص و کالاها ---------- */
+  function loadContext() {
+    return Promise.all([
+      api("GET", "/api/crud/store").catch(function () { return { rows: [] }; }),
+      api("GET", "/api/crud/person").catch(function () { return { rows: [] }; }),
+      api("GET", "/api/crud/product").catch(function () { return { rows: [] }; })
+    ]).then(function (res) {
+      state.stores = (res[0].rows || []).filter(function (s) { return !s.deleted; });
+      state.persons = res[1].rows || [];
+      state.products = res[2].rows || [];
+      state.meta = state.meta || {
+        date: todayJalaliStr(),
+        storeId: (state.stores.find(function (s) { return s.isDefault; }) || state.stores[0] || {}).id || "",
+        personId: ""
+      };
+    });
+  }
+
+  function buildRow(r) {
+    return {
+      name: r.name,
+      qty: r.qty,
+      price: r.price,
+      total: r.qty * r.price,
+      matchId: "",
+      matchKind: "",   /* exact | fuzzy | new */
+      candidates: [],
+      include: true
+    };
+  }
+
+  function matchRows(rows) {
+    var norm = state.products.map(function (p) {
+      return { id: p.id, name: String(p.name || ""), key: normName(p.name).toLowerCase() };
+    });
+    rows.forEach(function (r) {
+      var key = normName(r.name).toLowerCase();
+      var scored = [];
+      for (var i = 0; i < norm.length; i++) {
+        var p = norm[i];
+        if (!p.key) continue;
+        var s;
+        if (p.key === key) s = 1;
+        else if (p.key.indexOf(key) >= 0 || key.indexOf(p.key) >= 0) s = 0.85;
+        else s = dice(key, p.key);
+        if (s >= 0.42) scored.push({ id: p.id, name: p.name, score: s });
+      }
+      scored.sort(function (a, b) { return b.score - a.score; });
+      r.candidates = scored.slice(0, 4);
+      if (scored.length && scored[0].score >= 0.72) { r.matchId = scored[0].id; r.matchKind = "exact"; }
+      else if (scored.length) { r.matchId = scored[0].id; r.matchKind = "fuzzy"; }
+      else { r.matchId = ""; r.matchKind = "new"; }
+    });
+  }
+
+  /* ---------- صفحهٔ ۲: جدول بازبینی و ثبت ---------- */
+  function renderReview() {
+    var b = ui.body;
+    b.innerHTML = "";
+
+    /* انتخاب‌های سند */
+    var metaBox = el("div", "zen-scan-meta");
+    function field(labelText, node) {
+      var w = el("div", "zen-scan-field");
+      w.appendChild(el("label", null, labelText));
+      w.appendChild(node);
+      metaBox.appendChild(w);
+      return node;
+    }
+    var dateIn = el("input", "zen-scan-in");
+    dateIn.type = "text";
+    dateIn.dir = "ltr";
+    dateIn.value = state.meta.date;
+    dateIn.placeholder = "1404/01/01";
+    dateIn.addEventListener("change", function () {
+      if (!validJalaliStr(dateIn.value)) { toast("تاریخ نامعتبر است — قالب: 1404/09/16", true); dateIn.value = state.meta.date; return; }
+      state.meta.date = dateIn.value.trim();
+    });
+    field("تاریخ سند (جلالی)", dateIn);
+
+    var storeSel = el("select", "zen-scan-in");
+    state.stores.forEach(function (s) {
+      var o = el("option", null, s.name + (s.isDefault ? " (پیش‌فرض)" : ""));
+      o.value = s.id;
+      if (s.id === state.meta.storeId) o.selected = true;
+      storeSel.appendChild(o);
+    });
+    storeSel.addEventListener("change", function () { state.meta.storeId = storeSel.value; });
+    field("انبار", storeSel);
+
+    var personSel = el("select", "zen-scan-in");
+    var po = el("option", null, "— بدون تأمین‌کننده —"); po.value = ""; personSel.appendChild(po);
+    state.persons.forEach(function (p) {
+      var o = el("option", null, p.name || "");
+      o.value = p.id;
+      if (p.id === state.meta.personId) o.selected = true;
+      personSel.appendChild(o);
+    });
+    personSel.addEventListener("change", function () { state.meta.personId = personSel.value; });
+    field("تأمین‌کننده (اختیاری)", personSel);
+    b.appendChild(metaBox);
+
+    /* جدول ردیف‌ها */
+    var tblWrap = el("div", "zen-scan-table-wrap");
+    var tbl = el("table", "zen-scan-table");
+    var thead = el("thead");
+    var hr = el("tr");
+    ["", "نام کالا", "تطبیق", "تعداد", "فی خرید", "مبلغ کل"].forEach(function (h) {
+      var th = el("th", null, h);
+      hr.appendChild(th);
+    });
+    var thDel = el("th", null, ""); hr.appendChild(thDel);
+    thead.appendChild(hr);
+    tbl.appendChild(thead);
+    var tbody = el("tbody");
+    tbl.appendChild(tbody);
+    tblWrap.appendChild(tbl);
+    b.appendChild(tblWrap);
+
+    function refreshTotals() {
+      var sum = 0, any = false;
+      state.rows.forEach(function (r) { if (r.include) { sum += (r.qty || 0) * (r.price || 0); any = true; } });
+      totRows.textContent = "جمع اقلام ثبت‌شده: " + fmt(sum) + (state.invoiceTotal != null ? "  |  جمع کل فاکتور (OCR): " + fmt(state.invoiceTotal) : "");
+    }
+
+    state.rows.forEach(function (r, ri) {
+      var tr = el("tr");
+      var cb = el("input"); cb.type = "checkbox"; cb.checked = r.include;
+      cb.addEventListener("change", function () { r.include = cb.checked; refreshTotals(); });
+      var td0 = el("td"); td0.appendChild(cb); tr.appendChild(td0);
+
+      var nameIn = el("input", "zen-scan-in name");
+      nameIn.type = "text";
+      nameIn.value = r.name;
+      nameIn.addEventListener("change", function () {
+        r.name = nameIn.value.trim();
+        matchRows([r]);
+        renderMatchCell();
+        refreshTotals();
+      });
+      var td1 = el("td"); td1.appendChild(nameIn); tr.appendChild(td1);
+
+      var td2 = el("td", "zen-scan-match");
+      function renderMatchCell() {
+        td2.innerHTML = "";
+        var sel = el("select", "zen-scan-in match");
+        function opt(val, label, kind) {
+          var o = el("option", null, label);
+          o.value = val;
+          sel.appendChild(o);
+        }
+        opt("", "＋ کالای جدید", "new");
+        r.candidates.forEach(function (c) {
+          opt(c.id, c.name + " (" + Math.round(c.score * 100) + "٪)", "fuzzy");
+        });
+        var known = null;
+        state.products.forEach(function (p) { if (p.id === r.matchId) known = p; });
+        if (r.matchId && !known) {
+          var oo = el("option", null, "شناسهٔ نامعتبر"); oo.value = r.matchId; sel.appendChild(oo);
+        } else if (r.matchId && known) {
+          var cur = el("option", null, known.name + " — موجود"); cur.value = r.matchId; sel.appendChild(cur);
+        }
+        sel.value = r.matchId;
+        sel.addEventListener("change", function () {
+          r.matchId = sel.value;
+          r.matchKind = sel.value ? "exact" : "new";
+        });
+        td2.appendChild(sel);
+      }
+      renderMatchCell();
+      tr.appendChild(td2);
+
+      var qtyIn = el("input", "zen-scan-in num");
+      qtyIn.type = "number"; qtyIn.min = "0"; qtyIn.step = "any"; qtyIn.dir = "ltr";
+      qtyIn.value = r.qty;
+      qtyIn.addEventListener("change", function () { r.qty = parseFloat(qtyIn.value) || 0; calcTotal(); refreshTotals(); });
+      var td3 = el("td"); td3.appendChild(qtyIn); tr.appendChild(td3);
+
+      var priceIn = el("input", "zen-scan-in num");
+      priceIn.type = "number"; priceIn.min = "0"; priceIn.step = "any"; priceIn.dir = "ltr";
+      priceIn.value = r.price;
+      priceIn.addEventListener("change", function () { r.price = parseFloat(priceIn.value) || 0; calcTotal(); refreshTotals(); });
+      var td4 = el("td"); td4.appendChild(priceIn); tr.appendChild(td4);
+
+      var totCell = el("td", "zen-scan-linenum", fmt(r.qty * r.price));
+      function calcTotal() { totCell.textContent = fmt((r.qty || 0) * (r.price || 0)); }
+      tr.appendChild(totCell);
+
+      var del = el("button", "zen-scan-rowdel");
+      del.type = "button"; del.textContent = "حذف";
+      del.addEventListener("click", function () { state.rows.splice(ri, 1); renderReview(); });
+      var td6 = el("td"); td6.appendChild(del); tr.appendChild(td6);
+      tbody.appendChild(tr);
+    });
+
+    var addRow = el("button", "zen-scan-btn small");
+    addRow.type = "button"; addRow.textContent = "＋ افزودن ردیف دستی";
+    addRow.addEventListener("click", function () {
+      state.rows.push({ name: "", qty: 1, price: 0, total: 0, matchId: "", matchKind: "new", candidates: [], include: true });
+      renderReview();
+    });
+    b.appendChild(addRow);
+
+    var totRows = el("div", "zen-scan-totals");
+    b.appendChild(totRows);
+    refreshTotals();
+
+    var warn = el("div", "zen-scan-warn");
+    if (!isAdmin()) warn.textContent = "توجه: تغییر قیمت خرید فقط برای ادمین اصلی ثبت می‌شود؛ برای سایر کاربران فقط تعداد در انبار ثبت خواهد شد.";
+    if (warn.textContent) b.appendChild(warn);
+
+    /* دکمه‌های اقدام */
+    var acts = el("div", "zen-scan-actions");
+    var commit = el("button", "zen-scan-btn zen-scan-primary");
+    commit.type = "button"; commit.textContent = "📥 ثبت خودکار در انبار (ورود کالا)";
+    commit.addEventListener("click", function () { commitToStore().catch(function (e) { setProgress(null); toast(e.message || String(e), true); }); });
+    acts.appendChild(commit);
+
+    var xl = el("button", "zen-scan-btn");
+    xl.type = "button"; xl.textContent = "📊 خروجی اکسل";
+    xl.addEventListener("click", exportExcel);
+    acts.appendChild(xl);
+
+    var raw = el("button", "zen-scan-btn");
+    raw.type = "button"; raw.textContent = "🔤 متن خام OCR";
+    raw.addEventListener("click", renderRaw);
+    acts.appendChild(raw);
+
+    var again = el("button", "zen-scan-btn");
+    again.type = "button"; again.textContent = "＋ تصویر بیشتر";
+    again.addEventListener("click", function () { fileInput.click(); });
+    acts.appendChild(again);
+
+    b.appendChild(acts);
+  }
+
+  /* ---------- نمایش متن خام ---------- */
+  function renderRaw() {
+    var b = ui.body;
+    b.innerHTML = "";
+    var pre = el("pre", "zen-scan-raw");
+    pre.dir = "rtl";
+    pre.textContent = state.rawText || "(متنی شناسایی نشد)";
+    b.appendChild(pre);
+    var back = el("button", "zen-scan-btn zen-scan-primary");
+    back.type = "button"; back.textContent = "بازگشت";
+    back.addEventListener("click", function () { state.rows.length ? renderReview() : renderPicker(); });
+    b.appendChild(back);
+  }
+
+  /* ---------- ثبت در انبار ---------- */
+  function commitToStore() {
+    var rows = state.rows.filter(function (r) { return r.include && r.name && r.qty > 0; });
+    if (!rows.length) { toast("هیچ ردیف معتبری برای ثبت وجود ندارد", true); return Promise.resolve(); }
+    if (!state.meta.storeId) { toast("انبار را انتخاب کنید", true); return Promise.resolve(); }
+    setProgress("در حال ثبت…", 20);
+
+    var newRows = rows.filter(function (r) { return !r.matchId; });
+    var importPromise = newRows.length
+      ? api("POST", "/api/products-import", {
+          rows: newRows.map(function (r) {
+            return {
+              name: r.name,
+              unit: "",
+              buyPrice: r.price || 0,
+              sellPrice: "",
+              initialAmount: 0, /* موجودی از طریق سند ورود کالا اضافه می‌شود */
+              desc: "ایجادشده با اسکن فاکتور"
+            };
+          })
+        })
+      : Promise.resolve({ ok: true, created: 0, updated: 0 });
+
+    return importPromise.then(function (imp) {
+      setProgress("همگام‌سازی کالاها…", 50);
+      return api("GET", "/api/crud/product").then(function (res) {
+        state.products = res.rows || [];
+        var map = {};
+        state.products.forEach(function (p) { map[normName(p.name).toLowerCase()] = p.id; });
+        var items = [], priceUpdates = [], missing = [];
+        rows.forEach(function (r) {
+          var pid = r.matchId;
+          if (!pid) pid = map[normName(r.name).toLowerCase()] || "";
+          if (!pid) { missing.push(r.name); return; }
+          items.push({ productId: pid, count: r.qty, text: "اسکن فاکتور — فی " + fmt(r.price) });
+          if (r.price > 0) priceUpdates.push({ id: pid, name: r.name, price: r.price });
+        });
+        if (missing.length) {
+          toast("برای " + missing.length + " ردیف کالای متناظر پیدا نشد: " + missing.slice(0, 3).join("، "), true);
+        }
+        if (!items.length) { setProgress(null); return null; }
+        setProgress("به‌روزرسانی قیمت خرید کالاهای موجود…", 70);
+        var updates = isAdmin()
+          ? Promise.all(priceUpdates.map(function (u) {
+              return api("PUT", "/api/crud/product", { id: u.id, buyPrice: u.price }).catch(function () { return null; });
+            }))
+          : Promise.resolve([]);
+        return updates.then(function () {
+          setProgress("ثبت سند ورود کالا…", 85);
+          return api("POST", "/api/store-docs", {
+            kind: "ENTER",
+            date: state.meta.date,
+            storeId: state.meta.storeId,
+            personId: state.meta.personId || null,
+            desc: "ثبت خودکار از اسکن فاکتور",
+            items: items
+          }).then(function (docRes) {
+            setProgress(null);
+            var num = docRes && docRes.doc ? docRes.doc.number : "";
+            toast("سند ورود کالا شمارهٔ " + num + " ثبت شد — " + items.length + " ردیف" + (imp && imp.created ? "، " + imp.created + " کالای جدید ساخته شد" : ""));
+            /* بازبینی: ردیف‌های موفق پاک می‌شوند */
+            state.rows = state.rows.filter(function (r) { return !(r.include && r.name && r.qty > 0); });
+            if (state.rows.length) {
+              renderReview();
+            } else {
+              /* شروع تازه برای فاکتور بعدی — تصاویر قبلی پاک می‌شوند تا دوباره اسکن نشوند */
+              state.images = [];
+              state.rawText = "";
+              state.invoiceTotal = null;
+              state.subtotal = null;
+              state.tax = null;
+              state.discount = null;
+              closeScanner();
+            }
+            try { window.dispatchEvent(new Event("zen-scan-done")); } catch (e) {}
+            return docRes;
+          });
+        });
+      });
+    });
+  }
+
+  /* ---------- خروجی اکسل ---------- */
+  function exportExcel() {
+    var rows = state.rows.filter(function (r) { return r.include; });
+    if (!rows.length) { toast("ردیفی برای خروجی وجود ندارد", true); return; }
+    /* شیت ۱: قالب ورود کالاها (قابل استفاده در «ورود گروهی کالاها») */
+    var s1 = [["ردیف", "سریال", "نام کالا", "گروه", "زیرگروه", "واحد", "قیمت خرید", "قیمت فروش", "تخفیف خرید %", "تخفیف فروش %", "مالیات %", "بارکد", "بارکد ۲", "موجودی اولیه", "حداقل موجودی", "حداکثر موجودی", "فعال", "توضیحات"]];
+    rows.forEach(function (r, i) {
+      s1.push([i + 1, "", r.name, "", "", "", r.price || 0, "", "", "", "", "", "", r.qty || 0, "", "", "فعال", "اسکن فاکتور"]);
+    });
+    /* شیت ۲: گزارش اقلام فاکتور */
+    var s2 = [["تاریخ سند", state.meta.date], ["انبار", (state.stores.find(function (s) { return s.id === state.meta.storeId; }) || {}).name || ""], ["تأمین‌کننده", (state.persons.find(function (p) { return p.id === state.meta.personId; }) || {}).name || "—"], [], ["ردیف", "نام کالا", "تطبیق", "تعداد", "فی خرید", "مبلغ کل"]];
+    rows.forEach(function (r, i) {
+      var kind = r.matchId ? "موجود در انبار" : "کالای جدید";
+      s2.push([i + 1, r.name, kind, r.qty || 0, r.price || 0, (r.qty || 0) * (r.price || 0)]);
+    });
+    var sum = rows.reduce(function (a, r) { return a + (r.qty || 0) * (r.price || 0); }, 0);
+    s2.push([], ["جمع اقلام", sum]);
+    if (state.invoiceTotal != null) s2.push(["جمع کل فاکتور (OCR)", state.invoiceTotal]);
+    try {
+      downloadBlob(buildXlsx([{ name: "کالاها", rows: s1 }, { name: "اقلام فاکتور", rows: s2 }]),
+        "اسکن-فاکتور-" + todayJalaliStr().replace(/\//g, "-") + ".xlsx");
+      toast("فایل اکسل ساخته شد");
+    } catch (e) {
+      toast("ساخت اکسل ناموفق بود: " + (e.message || e), true);
+    }
+  }
+
+  /* ---------- باز/بستن ---------- */
+  var ui = null;
+  function openScanner() {
+    if (!canScan()) { toast("دسترسی لازم برای اسکن فاکتور را ندارید", true); return; }
+    if (ui) return;
+    ui = buildOverlay();
+    ensureInput();
+    if (state.rows.length) renderReview();
+    else if (state.images.length) renderPicker();
+    else renderPicker();
+  }
+  function closeScanner() {
+    if (ui) { ui.ov.remove(); ui = null; }
+  }
+
+  /* ---------- API عمومی ---------- */
+  window.zenOpenScanner = openScanner;
+  window.zenCloseScanner = closeScanner;
+  /* ابزار تست/اشکال‌زدایی */
+  window.zenScanDebug = {
+    parseInvoiceText: parseInvoiceText,
+    buildXlsx: buildXlsx,
+    zipStore: zipStore,
+    preprocess: preprocess,
+    matchRows: matchRows,
+    normName: normName,
+    todayJalaliStr: todayJalaliStr
+  };
+
+  /* تمیزکاری هنگام خروج از صفحه */
+  window.addEventListener("beforeunload", function () {
+    try { if (tessWorker) tessWorker.terminate(); } catch (e) {}
+  });
+})();
