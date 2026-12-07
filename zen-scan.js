@@ -778,16 +778,52 @@
       if (bv != null && bd <= Math.max(5000, sumTotals * 0.12)) invoiceTotal = bv;
     }
 
-    /* تعداد کل اقلام (مثل ۱۳۵) — عدد کوچک روی خط «جمع کل فاکتور» */
+    /* تعداد کل اقلام فاکتور (مثل ۱۳۵) — و هم‌ترازی جمع تعداد ردیف‌ها با آن.
+       توکن‌های تعداد که خط کادر به رقم چسبیده (طول رقم > میانهٔ ستون) با
+       کوتاه‌سازی به مقدار میانه آزمایش می‌شوند؛ فقط اگر جمع را به عدد
+       اعلام‌شدهٔ فاکتور نزدیک کند، پذیرفته می‌شود. */
     var itemCount = null;
+    var icCands = [];
     lines.forEach(function (L) {
       if (!L.meta) return;
       var t = normalizeDigits(L.textAll).replace(/[\u0640]/g, "");
       if (t.indexOf("جمع") < 0 && t.indexOf("كل") < 0 && t.indexOf("کل") < 0) return;
       L.tokens.forEach(function (tk) {
-        if (tk.num && tk.num.v >= 1 && tk.num.v <= 9999 && Math.abs(tk.num.v - Math.round(tk.num.v)) < 0.01) itemCount = Math.round(tk.num.v);
+        if (tk.num && tk.num.v >= 1 && tk.num.v <= 9999 && Math.abs(tk.num.v - Math.round(tk.num.v)) < 0.01) icCands.push(Math.round(tk.num.v));
       });
     });
+    if (icCands.length) {
+      var md = (typeof medDl === "number") ? medDl : 2;
+      var bestIc = null, bestGap = 1e9, bestTrim = false;
+      icCands.forEach(function (ic) {
+        var s0 = rows.reduce(function (a, r) { return a + (r.qty || 0); }, 0);
+        var g0 = Math.abs(ic - s0);
+        var anyTrim = false, s1 = s0;
+        rows.forEach(function (r) {
+          var v = r.qty || 0;
+          if (v > 0 && String(Math.round(v)).length > md) {
+            var tr = parseFloat(String(Math.round(v)).slice(0, md));
+            s1 = s1 - v + tr;
+            anyTrim = true;
+          }
+        });
+        var g1 = anyTrim ? Math.abs(ic - s1) : g0;
+        if (g1 < g0 && g1 <= Math.max(12, ic * 0.25)) {
+          if (g1 < bestGap) { bestGap = g1; bestIc = ic; bestTrim = true; }
+        } else if (g0 < bestGap) { bestGap = g0; bestIc = ic; bestTrim = false; }
+      });
+      if (bestIc != null) {
+        if (bestTrim) {
+          rows.forEach(function (r) {
+            var v = r.qty || 0;
+            if (v > 0 && String(Math.round(v)).length > md) {
+              r.qty = parseFloat(String(Math.round(v)).slice(0, md));
+            }
+          });
+        }
+        if (bestGap <= Math.max(12, bestIc * 0.25)) itemCount = bestIc;
+      }
+    }
 
     return { rows: rows, invoiceTotal: invoiceTotal, itemCount: itemCount, sumTotals: sumTotals,
       debug: { qtyC: qtyC ? { cx: qtyC.cx, vals: qtyC.vals } : null,
