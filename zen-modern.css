@@ -1048,3 +1048,9 @@ html.zen-modern .zen-scan-toast{background:#101828}
   .zen-scan-actions .zen-scan-btn{grid-column:auto}
   .zen-scan-actions .zen-scan-primary{grid-column:auto}
 }
+
+/* نشان وضعیت ردیف در جدول اسکن فاکتور */
+.zen-scan-status{white-space:nowrap;width:1%;}
+.zen-scan-badge{display:inline-block;padding:3px 10px;border-radius:999px;font-size:11px;line-height:1.4;white-space:nowrap;}
+.zen-scan-badge.ok{background:rgba(34,197,94,.14);color:#16a34a;}
+.zen-scan-badge.warn{background:rgba(249,115,22,.14);color:#ea580c;}
