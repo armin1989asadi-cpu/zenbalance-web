@@ -1061,8 +1061,10 @@ html.zen-modern .zen-scan-toast{background:#101828}
 @media (max-width:640px){.zen-scan-pickrow{gap:8px;}}
 
 /* ستون نام کالا — کامل و خوانا؛ در جدول اسکن هم عرض بیشتر */
-.zen-scan-table td:nth-child(2){min-width:210px;}
-.zen-scan-table td:nth-child(2) .zen-scan-in.name{min-width:170px;}
+.zen-scan-table td:nth-child(2){min-width:250px;width:32%;}
+.zen-scan-table td:nth-child(2) .zen-scan-in.name{min-width:210px;width:100%;}
+.zen-scan-table td .zen-scan-in.num{width:80px;}
+.zen-scan-table th:nth-child(2){min-width:250px;}
 
 /* ===== تغییر اندازهٔ دستی ستون‌ها (کشیدن لبهٔ انتهایی ستون) ===== */
 .zen-col-grip{

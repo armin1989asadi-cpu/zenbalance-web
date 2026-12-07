@@ -357,7 +357,17 @@
       return words;
     }
 
-    return { recognize: recognize, prepare: prepare };
+    return {
+      recognize: recognize,
+      prepare: prepare,
+      /* بازشناسی نقطه‌ای یک برش RGBA — برای واریانت‌های پردازش سلول‌های عددی */
+      recognizeCrop: function (cropRGBA, cw, ch) {
+        return prepare().then(function () { return runRec(cropRGBA, cw, ch); })
+          .then(function (dec) {
+            return { text: dec.text, logical: visualToLogical(dec.text), conf: dec.conf };
+          });
+      }
+    };
   }
 
   /* ---------- بارگذاری در مرورگر — مسیر نسبت به محل همین اسکریپت

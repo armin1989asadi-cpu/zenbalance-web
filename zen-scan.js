@@ -126,6 +126,303 @@
   }
 
   /* ============================================================
+     بازیابی هوشمند اعداد فاکتور — #15
+     خطاهای رایج OCR روی ارقام بولد فارسی: جا/اضافه‌شدن صفر،
+     جابجایی دو رقم مجاور، حذف یک رقم، اشتباه ۳/۴، ۴/۶، ۲/۷، ۵/۹.
+     برای هر جعبهٔ عددی چند واریانت پردازش (خاکستری/باینری/کنتراست)
+     بازشناسی می‌شود؛ سپس جفت (فی، مبلغ) که «فی×تعداد=مبلغ» را دقیق
+     برآورده کند از میان کاندیدها انتخاب می‌شود.
+     ============================================================ */
+  var CONF_SUBS = {
+    "0": ["6", "4"], "1": ["7"], "2": ["7", "4"], "3": ["4", "2"],
+    "4": ["3", "2", "6", "0"], "5": ["9", "7"], "6": ["4", "0"],
+    "7": ["3", "2"], "8": ["6"], "9": ["5", "1"]
+  };
+
+  function digitsOf(s) {
+    return normalizeDigits(String(s == null ? "" : s)).replace(/[^0-9]/g, "");
+  }
+  function candSet() { return { map: {}, order: [] }; }
+  function pushCand(cs, ds, ops) {
+    if (!ds || !/^\d+$/.test(ds)) return;
+    while (ds.length > 1 && ds.charAt(0) === "0") ds = ds.slice(1);
+    if (ds.length < 3 || ds.length > 12) return;
+    var v = parseFloat(ds);
+    if (!isFinite(v) || v <= 0 || v > 999999999999) return;
+    if (cs.map[ds] === undefined) { cs.map[ds] = { v: v, ops: ops }; cs.order.push(ds); }
+    else if (ops < cs.map[ds].ops) cs.map[ds].ops = ops;
+  }
+  function expandCandidates(cs, digits) {
+    if (!digits || !/^\d+$/.test(digits)) return cs;
+    var i, k, s = digits;
+    pushCand(cs, s, 0);
+    /* واریانت صفر — رایج‌ترین خطا: جاافتادن/اضافه‌شدن صفر */
+    for (k = 1; k <= 3; k++) pushCand(cs, s + Array(k + 1).join("0"), 1);
+    for (k = 1; k <= 3; k++) {
+      if (s.length - k >= 4 && /^0+$/.test(s.slice(s.length - k))) pushCand(cs, s.slice(0, s.length - k), 1);
+    }
+    /* جابجایی دو رقم مجاور */
+    for (i = 0; i + 1 < s.length; i++) {
+      if (s.charAt(i) !== s.charAt(i + 1)) {
+        pushCand(cs, s.slice(0, i) + s.charAt(i + 1) + s.charAt(i) + s.slice(i + 2), 1);
+      }
+    }
+    /* حذف یک رقم */
+    if (s.length >= 6) {
+      for (i = 0; i < s.length; i++) pushCand(cs, s.slice(0, i) + s.slice(i + 1), 1);
+    }
+    /* جایگزینی یک رقم با نویسه‌های پرآشوب */
+    var subbed = [];
+    if (s.length >= 6) {
+      for (i = 0; i < s.length; i++) {
+        var subs = CONF_SUBS[s.charAt(i)] || [];
+        for (k = 0; k < subs.length; k++) {
+          var sd = s.slice(0, i) + subs[k] + s.slice(i + 1);
+          pushCand(cs, sd, 2);
+          subbed.push(sd);
+        }
+      }
+    }
+    /* زنجیره: جایگزینی + صفر (مثل ۸۵۰۰۰۰→۸۵۴۰۰۰→۸۵۴۰۰۰۰) */
+    subbed.forEach(function (sd) {
+      for (k = 1; k <= 2; k++) pushCand(cs, sd + Array(k + 1).join("0"), 3);
+      for (k = 1; k <= 2; k++) {
+        if (sd.length - k >= 5 && /^0+$/.test(sd.slice(sd.length - k))) pushCand(cs, sd.slice(0, sd.length - k), 3);
+      }
+    });
+    return cs;
+  }
+  function cmpScore(a, b) {
+    for (var i = 0; i < Math.max(a.length, b.length); i++) {
+      var x = a[i] || 0, y = b[i] || 0;
+      if (x !== y) return x < y ? -1 : 1;
+    }
+    return 0;
+  }
+  function solveRowNumbers(qty, P, T, colLogMed) {
+    var q = (qty != null && isFinite(qty) && qty > 0) ? Math.round(qty) : null;
+    if (!q) return null;
+    if (!colLogMed) colLogMed = 6.9;
+    var pOrig = null, i, j;
+    for (i = 0; i < P.order.length; i++) {
+      if (P.map[P.order[i]].ops === 0) { pOrig = P.map[P.order[i]].v; break; }
+    }
+    function magPen(v) { return Math.abs(Math.log(v + 1) / Math.LN10 - colLogMed); }
+    /* گرد کردن به گام ۰٫۰۵ — اختلاف‌های ریز مقیاس نویز هستند */
+    function magQ(v) { return Math.round(magPen(v) * 20) / 20; }
+    /* قیمت‌های واقعی فاکتور تقریباً همیشه مضرب ۱۰۰۰ یا ۱۰۰۰۰ ریال‌اند */
+    function granPen(v) {
+      var r = Math.round(v);
+      if (r % 10000 === 0) return 0;
+      if (r % 1000 === 0) return 1;
+      return 2;
+    }
+    /* فاحش‌تر از ~۵٫۶ برابر انحراف از مقیاس معمول ستون → جفت نامعتبر */
+    var MAG_MAX = 0.75;
+    var best = null;
+    /* ۱) جفت دقیق — هر دو سمت از شواهد OCR (بدون استنتاج حلقه‌ای) */
+    for (i = 0; i < P.order.length; i++) {
+      var pc = P.map[P.order[i]];
+      if (magPen(pc.v) > MAG_MAX) continue;
+      for (j = 0; j < T.order.length; j++) {
+        var tc = T.map[T.order[j]];
+        if (pc.v * q === tc.v) {
+          var sc = { price: pc.v, total: tc.v, ok: true,
+            score: [0, granPen(pc.v), pc.ops, magQ(pc.v), pc.ops + tc.ops, tc.ops,
+              pOrig ? Math.abs(pc.v - pOrig) / pOrig : 0] };
+          if (!best || cmpScore(sc.score, best.score) < 0) best = sc;
+        }
+      }
+    }
+    if (best) return best;
+    /* ۲) جفت با خطای ≤۰٫۵٪ — فقط کاندیدهای کم‌دستکاری */
+    for (i = 0; i < P.order.length; i++) {
+      var pc2 = P.map[P.order[i]];
+      if (pc2.ops > 1 || magPen(pc2.v) > MAG_MAX) continue;
+      /* جفت «حدوداً سازگار» فقط در مقیاس خام یا زنجیرهٔ صفرِ آن معتبر است
+         (خطای رایج: جاافتادن/اضافه‌شدن صفر) — جایگزینی رقم در این لایه ممنوع */
+      if (pOrig) {
+        var lr = Math.log((pc2.v + 1) / (pOrig + 1)) / Math.LN10;
+        var isZeroChain = Math.abs(lr - Math.round(lr)) < 0.02 && Math.abs(Math.round(lr)) <= 3;
+        if (!isZeroChain && Math.abs(lr) > 0.6) continue;
+      }
+      for (j = 0; j < T.order.length; j++) {
+        var tc2 = T.map[T.order[j]];
+        if (tc2.ops > 1) continue;
+        var err = Math.abs(pc2.v * q - tc2.v) / Math.max(1, tc2.v);
+        if (err <= 0.005) {
+          var sc2 = { price: pc2.v, total: pc2.v * q, ok: true,
+            score: [1, granPen(pc2.v), pc2.ops, magQ(pc2.v), err, pc2.ops + tc2.ops] };
+          if (!best || cmpScore(sc2.score, best.score) < 0) best = sc2;
+        }
+      }
+    }
+    return best;
+  }
+  function cleanOcrName(s) {
+    var t = normText(s);
+    if (!t) return "";
+    /* فروپاشی توهم‌های تکراری OCR مثل «هاهاهاها» */
+    var prev;
+    do {
+      prev = t;
+      t = t.replace(/(..+)\1+/g, "$1").replace(/(.)\1{2,}/g, "$1");
+    } while (t !== prev);
+    /* حذف لقمه‌های لاتین کوتاه زائد وقتی متن فارسی موجود است */
+    var toks = t.split(" ").filter(Boolean);
+    if (toks.length > 1) {
+      var hasFa = toks.some(function (w) { return /[\u0600-\u06FF]/.test(w); });
+      if (hasFa) toks = toks.filter(function (w) { return !/^[A-Za-z]{1,4}$/.test(w); });
+    }
+    return toks.join(" ").trim();
+  }
+
+  /* ---------- Otsu کل صفحه (یک‌بار برای هر تصویر) ---------- */
+  function pageOtsu(canvas) {
+    var ctx = canvas.getContext("2d", { willReadFrequently: true });
+    var im = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    var hist = new Float64Array(256), n = 0, i;
+    for (i = 0; i < im.length; i += 16) {
+      hist[(im[i] * 0.299 + im[i + 1] * 0.587 + im[i + 2] * 0.114) | 0]++; n++;
+    }
+    var sumAll = 0;
+    for (i = 0; i < 256; i++) sumAll += i * hist[i];
+    var sumB = 0, wB = 0, best = -1, thr = 128;
+    for (i = 0; i < 256; i++) {
+      wB += hist[i];
+      if (!wB) continue;
+      var wF = n - wB;
+      if (!wF) break;
+      sumB += i * hist[i];
+      var mB = sumB / wB, mF = (sumAll - sumB) / wF;
+      var between = wB * wF * (mB - mF) * (mB - mF);
+      if (between > best) { best = between; thr = i; }
+    }
+    return thr;
+  }
+
+  /* ---------- بازشناسی چند واریانت یک برش عددی ---------- */
+  function cropVariantsRec(engine, canvas, box, thr) {
+    var padY = Math.max(2, Math.round((box[3] - box[1]) * 0.18));
+    var padX = Math.max(2, Math.round((box[2] - box[0]) * 0.05));
+    var x0 = Math.max(0, box[0] - padX), y0 = Math.max(0, box[1] - padY);
+    var w = Math.min(canvas.width, box[2] + padX) - x0;
+    var h = Math.min(canvas.height, box[3] + padY) - y0;
+    if (w < 4 || h < 4) return Promise.resolve([]);
+    var ctx = canvas.getContext("2d", { willReadFrequently: true });
+    var im;
+    try { im = ctx.getImageData(x0, y0, w, h); } catch (e) { return Promise.resolve([]); }
+    var d = im.data, n = w * h, i, g;
+    var gray = new Uint8Array(n);
+    for (i = 0; i < n; i++) {
+      g = (d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114) | 0;
+      gray[i] = g;
+    }
+    function grayToRgba(arr) {
+      var out = new Uint8Array(n * 4);
+      for (var j = 0; j < n; j++) {
+        var v = arr[j];
+        out[j * 4] = v; out[j * 4 + 1] = v; out[j * 4 + 2] = v; out[j * 4 + 3] = 255;
+      }
+      return out;
+    }
+    var bin = new Uint8Array(n);
+    for (i = 0; i < n; i++) bin[i] = gray[i] < thr ? 0 : 255;
+    /* باینری ۲× — مدل rec ورودی پهن‌تر را متفاوت می‌خواند */
+    var z2 = 2, bw = w * z2, bh = h * z2, bin2 = new Uint8Array(bw * bh);
+    for (var yy = 0; yy < bh; yy++) {
+      var sy0 = (yy / z2) | 0;
+      for (var xx = 0; xx < bw; xx++) bin2[yy * bw + xx] = bin[sy0 * w + ((xx / z2) | 0)] ? 255 : 0;
+    }
+    var lo = 255, hi = 0;
+    for (i = 0; i < n; i++) { if (gray[i] < lo) lo = gray[i]; if (gray[i] > hi) hi = gray[i]; }
+    var jobs = [
+      { d: grayToRgba(gray), w: w, h: h },
+      { d: grayToRgba(bin), w: w, h: h },
+      { d: bin2, w: bw, h: bh }
+    ];
+    if (hi - lo > 40) {
+      var cst = new Uint8Array(n);
+      for (i = 0; i < n; i++) cst[i] = ((gray[i] - lo) * 255 / (hi - lo)) | 0;
+      jobs.push({ d: grayToRgba(cst), w: w, h: h });
+    }
+    /* مهم: فراخوانی‌های rec باید «ترتیبی» باشند — اجرای موازی روی یک session
+       wasm (بدون worker) قفل/سکوت می‌کند. */
+    var p = Promise.resolve();
+    var out = [];
+    jobs.forEach(function (jb) {
+      p = p.then(function () {
+        return engine.recognizeCrop(jb.d, jb.w, jb.h).then(function (r) {
+          var ds = digitsOf(r && r.text);
+          if (ds) out.push(ds);
+        }).catch(function () {});
+      });
+    });
+    return p.then(function () { return out; });
+  }
+
+  /* ---------- حل یک ردیف با کاندیدهای واریانت ---------- */
+  function solveEnrichedRow(r, pVariants, tVariants, medLen) {
+    r._pv = pVariants; r._tv = tVariants;
+    var P = candSet(), T = candSet();
+    expandCandidates(P, digitsOf(r.pd));
+    expandCandidates(T, digitsOf(r.td));
+    (pVariants || []).forEach(function (ds) { expandCandidates(P, ds); });
+    (tVariants || []).forEach(function (ds) { expandCandidates(T, ds); });
+    var best = solveRowNumbers(r.qty, P, T, medLen);
+    if (best) {
+      if (best.price > 0) r.price = best.price;
+      if (best.total > 0) r.total = best.total;
+      r.ok = !!best.ok;
+    } else if (r.pd && /^\d+$/.test(r.pd)) {
+      /* جفت سازگار نشد — بازگرداندن همان مقدار خام خوانده‌شده و علامت بازبینی
+         (هرگز مقدار جهش‌یافتهٔ «مبلغ÷تعداد» باقی نمی‌ماند) */
+      var pv = parseFloat(r.pd);
+      if (pv > 0) r.price = pv;
+      r.ok = false;
+    } else if ((r.price == null || r.price <= 0) && r.total > 0 && r.qty > 0 && r.total % r.qty === 0) {
+      r.price = Math.round(r.total / r.qty);
+    }
+  }
+  function solveRowValues(r) {
+    /* مسیر متنی (Tesseract) — بدون جعبه، فقط مقدار */
+    var P = candSet(), T = candSet();
+    expandCandidates(P, r.price > 0 ? String(Math.round(r.price)) : null);
+    expandCandidates(T, r.total > 0 ? String(Math.round(r.total)) : null);
+    var best = solveRowNumbers(r.qty, P, T, 6.9);
+    if (best) { r.price = best.price; r.total = best.total; r.ok = !!best.ok; }
+  }
+
+  function enrichRows(rows, canvas, engine) {
+    if (!rows || !rows.length || !engine || !engine.recognizeCrop || !canvas) return Promise.resolve(rows);
+    var thr = 128;
+    try { thr = pageOtsu(canvas); } catch (e) {}
+    var logs = [];
+    rows.forEach(function (r) {
+      var ds = digitsOf(r.pd);
+      if (ds && ds.length >= 5) logs.push(Math.log(parseFloat(ds) + 1) / Math.LN10);
+    });
+    logs.sort(function (a, b) { return a - b; });
+    var colLogMed = logs.length ? logs[Math.floor(logs.length / 2)] : 6.9;
+    /* ترتیبی: هر ردیف، اول فی بعد مبلغ — موازی‌سازی روی session wasm ممنوع */
+    var chain = Promise.resolve();
+    rows.forEach(function (r) {
+      if (!r.pb && !r.tb) return;
+      chain = chain.then(function () {
+        var pP = r.pb ? cropVariantsRec(engine, canvas, r.pb, thr) : Promise.resolve([]);
+        var tP = r.tb ? cropVariantsRec(engine, canvas, r.tb, thr) : Promise.resolve([]);
+        return pP.then(function (pv) {
+          return tP.then(function (tv) {
+            solveEnrichedRow(r, pv, tv, colLogMed);
+          });
+        });
+      });
+    });
+    return chain.then(function () { return rows; });
+  }
+
+
+  /* ============================================================
      نویسه‌گر بای‌گرام برای تطبیق فازی نام کالاها
      ============================================================ */
   function bigrams(s) {
@@ -713,19 +1010,9 @@
       var total = rw.totalTk ? rw.totalTk.num.v : null;
       var ok = false;
       if (qty != null && price != null && total != null) {
-        if (eq(qty * price, total)) ok = true;
-        else {
-          /* اصلاح تعداد از روی فی و مبلغ کل */
-          if (price > 0 && Math.abs(total / price - Math.round(total / price)) <= 0.02) {
-            var qf = Math.round(total / price);
-            if (qf > 0 && qf <= 100000 && eq(qf * price, total)) { qty = qf; ok = true; }
-          }
-          /* اصلاح فی از روی تعداد و مبلغ کل */
-          if (!ok && qty > 0 && Math.abs(total / qty - Math.round(total / qty)) <= 0.02) {
-            var uf = Math.round(total / qty);
-            if (uf > 0 && eq(qty * uf, total)) { price = uf; ok = true; }
-          }
-        }
+        /* مقدار خام حفظ می‌شود — بازیابی کامل با کاندیدها در enrichRows انجام می‌شود
+           (نسخهٔ قبلی اینجا «مبلغ÷تعداد» را جایگزین فی می‌کرد و فی درست را خراب می‌کرد) */
+        ok = eq(qty * price, total);
       } else if (qty != null && total != null && (price == null || price <= 0)) {
         var u2 = total / qty;
         if (u2 > 0 && Math.abs(u2 - Math.round(u2)) <= 0.02) { price = Math.round(u2); ok = true; }
@@ -753,7 +1040,11 @@
         price: price,
         total: total || qty * price,
         ok: ok,
-        y: rw.y
+        y: rw.y,
+        pb: rw.priceTk && rw.priceTk.w ? [rw.priceTk.w.x0, rw.priceTk.w.y0, rw.priceTk.w.x1, rw.priceTk.w.y1] : null,
+        tb: rw.totalTk && rw.totalTk.w ? [rw.totalTk.w.x0, rw.totalTk.w.y0, rw.totalTk.w.x1, rw.totalTk.w.y1] : null,
+        pd: rw.priceTk && rw.priceTk.num ? rw.priceTk.num.digits : null,
+        td: rw.totalTk && rw.totalTk.num ? rw.totalTk.num.digits : null
       });
     });
     rows = items;
@@ -1139,11 +1430,15 @@
             setProgress("بازشناسی متن " + done + "/" + total + "…", base + span * (0.15 + 0.8 * done / Math.max(1, total)));
           }).then(function (words) {
             var parsed = parseWordsToRows(words, img.canvas.width);
-            allRows = allRows.concat(parsed.rows);
             allWords = allWords.concat(words);
             if (parsed.invoiceTotal != null) state.invoiceTotal = parsed.invoiceTotal;
             if (parsed.itemCount != null) state.itemCount = parsed.itemCount;
-            return next();
+            setProgress("بازیابی هوشمند اعداد و راستی‌آزمایی جبری…", base + span * 0.96);
+            return enrichRows(parsed.rows, img.canvas, engine).then(function (fixed) {
+              allRows = allRows.concat(fixed);
+              try { window.__zenEnrichDebug = fixed; } catch (e) {}
+              return next();
+            });
           });
         }
         return next().then(function () {
@@ -1192,6 +1487,7 @@
           var d = res && res.data ? res.data : {};
           allText += (d.text || "") + "\n";
           var parsed = parseInvoiceText(d.text || "");
+          parsed.items.forEach(function (r) { solveRowValues(r); });
           allRows = allRows.concat(parsed.items);
           if (parsed.invoiceTotal != null) state.invoiceTotal = parsed.invoiceTotal;
           if (parsed.subtotal != null) state.subtotal = parsed.subtotal;
@@ -1239,7 +1535,7 @@
 
   function buildRow(r) {
     return {
-      name: r.name,
+      name: cleanOcrName(r.name),
       qty: r.qty,
       price: r.price,
       total: r.qty * r.price,
@@ -1619,7 +1915,63 @@
     preprocess: preprocess,
     matchRows: matchRows,
     normName: normName,
-    todayJalaliStr: todayJalaliStr
+    todayJalaliStr: todayJalaliStr,
+    expandCandidates: expandCandidates,
+    solveRowNumbers: solveRowNumbers,
+    enrichRows: enrichRows,
+    solveRowValues: solveRowValues,
+    cleanOcrName: cleanOcrName,
+    digitsOf: digitsOf,
+    /* فقط برای تست خودکار: اسکن یک تصویر با URL */
+    scanFileUrl: function (url) {
+      return fetch(url).then(function (r) { return r.blob(); }).then(function (b) {
+        var f = new File([b], "test-invoice.jpg", { type: b.type || "image/jpeg" });
+        openScanner();
+        ensureInput();
+        handleFiles([f]);
+        return new Promise(function (res) {
+          var n = 0;
+          var iv = setInterval(function () {
+            n++;
+            if (window.zenScanDebug.getState().images.length || n > 100) { clearInterval(iv); res(true); }
+          }, 100);
+        });
+      }).then(function () {
+        return runScan().then(function (v) {
+          try {
+            var dbg = window.__zenEnrichDebug || [];
+            var payload = JSON.stringify(dbg.map(function (r) {
+              return { n: r.name, q: r.qty, p: r.price, t: r.total, ok: r.ok, pd: r.pd, td: r.td, pv: r._pv || [], tv: r._tv || [] };
+            }));
+            var b = new Image();
+            b.src = "/zen-scan-result?r=" + encodeURIComponent(payload);
+            /* دیباگ: برش pb/tb سه ردیف اول */
+            var cv2 = state.images[0] && state.images[0].canvas;
+            if (cv2) {
+              dbg.slice(0, 3).forEach(function (r, i) {
+                ["pb", "tb"].forEach(function (k) {
+                  var bx = r[k];
+                  if (!bx) return;
+                  var x0 = Math.max(0, bx[0] - 3), y0 = Math.max(0, bx[1] - 4);
+                  var w2 = Math.min(cv2.width, bx[2] + 3) - x0, h2 = Math.min(cv2.height, bx[3] + 4) - y0;
+                  if (w2 < 4 || h2 < 4) return;
+                  var c2 = document.createElement("canvas");
+                  c2.width = w2 * 2; c2.height = h2 * 2;
+                  var cx2 = c2.getContext("2d");
+                  cx2.fillStyle = "#fff"; cx2.fillRect(0, 0, c2.width, c2.height);
+                  cx2.drawImage(cv2, x0, y0, w2, h2, 0, 0, w2 * 2, h2 * 2);
+                  var u = c2.toDataURL("image/png");
+                  for (var off = 0; off < u.length; off += 3600) {
+                    new Image().src = "/c?" + k + i + "-" + off + "=" + encodeURIComponent(u.slice(off, off + 3600));
+                  }
+                });
+              });
+            }
+          } catch (e) {}
+          return v;
+        }).catch(function () { return false; });
+      });
+    }
   };
 
   /* تمیزکاری هنگام خروج از صفحه */
