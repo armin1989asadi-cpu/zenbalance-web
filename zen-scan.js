@@ -795,7 +795,10 @@
     if (icCands.length) {
       var md = (typeof medDl === "number") ? medDl : 2;
       var bestIc = null, bestGap = 1e9, bestTrim = false;
-      icCands.forEach(function (ic) {
+      icCands.forEach(function (icRaw) {
+      /* نامزد خودش هم ممکن است رقم اضافهٔ کادر داشته باشد — کوتاه‌سازی هم آزمایش می‌شود */
+      [icRaw, (String(Math.round(Math.abs(icRaw))).length > md ? parseFloat(String(Math.round(Math.abs(icRaw))).slice(0, md)) : null)].forEach(function (ic) {
+        if (ic == null || !(ic >= 1)) return;
         var s0 = rows.reduce(function (a, r) { return a + (r.qty || 0); }, 0);
         var g0 = Math.abs(ic - s0);
         var anyTrim = false, s1 = s0;
@@ -823,6 +826,7 @@
         }
         if (bestGap <= Math.max(12, bestIc * 0.25)) itemCount = bestIc;
       }
+      });
     }
 
     return { rows: rows, invoiceTotal: invoiceTotal, itemCount: itemCount, sumTotals: sumTotals,
