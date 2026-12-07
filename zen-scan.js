@@ -1054,11 +1054,19 @@
       b.appendChild(thumb);
     });
 
+    /* دو دکمهٔ مستقل: دوربین و انتخاب از حافظه — روی وب و اندروید هر دو موجود است */
+    var pickrow = el("div", "zen-scan-pickrow");
     var pick = el("button", "zen-scan-btn zen-scan-primary");
     pick.type = "button";
-    pick.innerHTML = "📷 انتخاب یا گرفتن تصویر فاکتور";
-    pick.addEventListener("click", function () { fileInput.click(); });
-    b.appendChild(pick);
+    pick.innerHTML = "📷 عکس با دوربین";
+    pick.addEventListener("click", function () { ensureInput(); camInput.click(); });
+    pickrow.appendChild(pick);
+    var pickFile = el("button", "zen-scan-btn");
+    pickFile.type = "button";
+    pickFile.innerHTML = "📁 انتخاب از حافظه / گالری";
+    pickFile.addEventListener("click", function () { ensureInput(); fileInput.click(); });
+    pickrow.appendChild(pickFile);
+    b.appendChild(pickrow);
 
     var hint = el("div", "zen-scan-hint", "تصویر باید واضح، صاف و پرنور باشد؛ همهٔ ردیف‌ها داخل کادر تصویر باشند. هر تعداد صفحه می‌توانید اضافه کنید.");
     b.appendChild(hint);
@@ -1071,30 +1079,45 @@
     b.appendChild(start);
   }
 
-  var fileInput = null;
+  var fileInput = null, camInput = null;
+  function handleFiles(fs) {
+    if (!fs || !fs.length) return;
+    Promise.all(Array.prototype.slice.call(fs).map(function (f) {
+      return fileToImage(f).then(function (img) {
+        var c = preprocess(img);
+        return { dataUrl: c.toDataURL("image/jpeg", 0.92), canvas: c };
+      });
+    })).then(function (imgs) {
+      state.images = state.images.concat(imgs);
+      renderPicker();
+    }).catch(function (e) { toast(e.message || String(e), true); });
+  }
   function ensureInput() {
     if (fileInput) return;
+    /* ورودی گالری/حافظه — بدون capture؛ هم فایل هم دوربین در همهٔ پلتفرم‌ها */
     fileInput = el("input");
     fileInput.type = "file";
     fileInput.accept = "image/*";
     fileInput.multiple = true;
     fileInput.style.display = "none";
-    fileInput.setAttribute("capture", "environment"); /* دوربین در موبایل */
     fileInput.addEventListener("change", function () {
       var fs = Array.prototype.slice.call(fileInput.files || []);
       fileInput.value = "";
-      if (!fs.length) return;
-      Promise.all(fs.map(function (f) {
-        return fileToImage(f).then(function (img) {
-          var c = preprocess(img);
-          return { dataUrl: c.toDataURL("image/jpeg", 0.92), canvas: c };
-        });
-      })).then(function (imgs) {
-        state.images = state.images.concat(imgs);
-        renderPicker();
-      }).catch(function (e) { toast(e.message || String(e), true); });
+      handleFiles(fs);
     });
     document.body.appendChild(fileInput);
+    /* ورودی دوربین — capture=environment دوربین را باز می‌کند (وب موبایل + اندروید) */
+    camInput = el("input");
+    camInput.type = "file";
+    camInput.accept = "image/*";
+    camInput.style.display = "none";
+    camInput.setAttribute("capture", "environment");
+    camInput.addEventListener("change", function () {
+      var fs = Array.prototype.slice.call(camInput.files || []);
+      camInput.value = "";
+      handleFiles(fs);
+    });
+    document.body.appendChild(camInput);
   }
 
   /* ---------- اجرای OCR روی همهٔ تصاویر ---------- */

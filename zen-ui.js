@@ -2308,3 +2308,221 @@
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();
 })();
+
+/* =====================================================================
+   تغییر اندازهٔ دستی ستون‌ها — همهٔ جدول‌های برنامه
+   لبهٔ انتهایی هر ستون را نگه دارید و بکشید؛ دوبار کلیک = بازنشانی ستون
+   عرض‌ها ذخیره می‌شوند و با تنظیمات «ستون‌ها»ی خود جدول‌ها هم‌گام است
+   ===================================================================== */
+(function () {
+  if (window.__zenColResize) return;
+  window.__zenColResize = 1;
+  var SHADOW = "zen_tblw_v1";
+  var NAME_MIN = 210; /* ستون «نام کالا» — حداقل عرض پیش‌فرض */
+  var MINW = 46;
+  var shadow = {};
+  try { shadow = JSON.parse(localStorage.getItem(SHADOW) || "{}") || {}; } catch (e) { shadow = {}; }
+  var saveT = null;
+  function save() {
+    clearTimeout(saveT);
+    saveT = setTimeout(function () { try { localStorage.setItem(SHADOW, JSON.stringify(shadow)); } catch (e) {} }, 150);
+  }
+
+  function fiberOf(node) {
+    if (!node) return null;
+    for (var k in node) { if (k.indexOf("__reactFiber$") === 0) return node[k]; }
+    return null;
+  }
+  function tableProps(fiber) {
+    var f = fiber, i = 0;
+    while (f && i < 30) {
+      var mp = f.memoizedProps;
+      if (mp && Array.isArray(mp.columns) && mp.columns.length && mp.columns[0] && mp.columns[0].key !== undefined) return mp;
+      f = f.return; i++;
+    }
+    return null;
+  }
+  /* شناسهٔ پایدار جدول — ترجیحاً همان کلید zen-cols خودِ برنامه */
+  function tableId(table) {
+    var fi = fiberOf(table);
+    if (fi) {
+      var mp = tableProps(fi);
+      if (mp) {
+        var base = mp.tableKey || mp.csvName;
+        if (!base) { try { base = mp.columns.map(function (c) { return c.key; }).join("|"); } catch (e) {} }
+        if (base) return "app:" + String(base);
+      }
+    }
+    var ths = table.querySelectorAll("thead th");
+    var sig = [];
+    for (var i = 0; i < ths.length; i++) sig.push((ths[i].textContent || "").trim());
+    return "dom:" + (location.hash || location.pathname).split("?")[0] + ":" + sig.join("|").slice(0, 220);
+  }
+  function colKeyOf(th) {
+    var fi = fiberOf(th);
+    return fi && fi.key != null ? String(fi.key) : null;
+  }
+  function isNameCol(th) {
+    var t = (th.textContent || "").trim();
+    return t.indexOf("نام") === 0 || t.indexOf("شرح") === 0 || t === "کالا";
+  }
+  function widthsFor(table) {
+    var id = tableId(table);
+    if (!shadow[id]) shadow[id] = {};
+    return { id: id, w: shadow[id] };
+  }
+
+  function eachBodyCell(table, idx, fn) {
+    var tbs = table.tBodies;
+    for (var r = 0; r < tbs.length; r++) {
+      var rows = tbs[r].rows;
+      for (var j = 0; j < rows.length; j++) {
+        var td = rows[j].cells[idx];
+        if (td) fn(td);
+      }
+    }
+  }
+
+  function applyWidths(table) {
+    var ths = table.querySelectorAll("thead th");
+    if (!ths.length) return;
+    var ref = widthsFor(table);
+    for (var i = 0; i < ths.length; i++) {
+      var th = ths[i];
+      var ck = colKeyOf(th) || String(i);
+      var w = ref.w[ck] != null ? Number(ref.w[ck]) : null;
+      var nameCol = isNameCol(th);
+      if (w != null && w >= MINW) {
+        th.style.width = w + "px";
+        th.style.minWidth = w + "px";
+        th.style.maxWidth = "none";
+        eachBodyCell(table, th.cellIndex, function (td) { td.style.width = w + "px"; td.style.minWidth = ""; });
+      } else if (nameCol) {
+        th.style.minWidth = NAME_MIN + "px";
+        eachBodyCell(table, th.cellIndex, function (td) { td.style.minWidth = NAME_MIN + "px"; });
+      }
+      if (nameCol) {
+        th.classList.add("zen-namecol");
+        eachBodyCell(table, th.cellIndex, function (td) { td.classList.add("zen-namecell"); });
+      }
+    }
+  }
+
+  function setCol(table, th, w) {
+    th.style.width = w + "px";
+    th.style.minWidth = w + "px";
+    th.style.maxWidth = "none";
+    eachBodyCell(table, th.cellIndex, function (td) { td.style.width = w + "px"; td.style.minWidth = ""; });
+  }
+
+  function commitCol(table, th, w) {
+    var ref = widthsFor(table);
+    var ck = colKeyOf(th) || String(th.cellIndex);
+    ref.w[ck] = w;
+    save();
+    /* هم‌گام‌سازی با تنظیمات ستون‌های خود برنامه (zen-cols) */
+    try {
+      if (ref.id.indexOf("app:") === 0) {
+        var key = "zen-cols:" + encodeURIComponent(ref.id.slice(4));
+        var entry = null;
+        try { entry = JSON.parse(localStorage.getItem(key) || "null"); } catch (e) {}
+        if (!entry || typeof entry !== "object") entry = { hidden: [], order: [], widths: {} };
+        if (!entry.widths || typeof entry.widths !== "object") entry.widths = {};
+        entry.widths[ck] = w;
+        localStorage.setItem(key, JSON.stringify(entry));
+      }
+    } catch (e) {}
+    applyWidths(table);
+  }
+
+  function resetCol(table, th) {
+    var ref = widthsFor(table);
+    var ck = colKeyOf(th) || String(th.cellIndex);
+    delete ref.w[ck];
+    save();
+    try {
+      if (ref.id.indexOf("app:") === 0) {
+        var key = "zen-cols:" + encodeURIComponent(ref.id.slice(4));
+        var entry = null;
+        try { entry = JSON.parse(localStorage.getItem(key) || "null"); } catch (e) {}
+        if (entry && entry.widths) { delete entry.widths[ck]; localStorage.setItem(key, JSON.stringify(entry)); }
+      }
+    } catch (e) {}
+    th.style.width = ""; th.style.minWidth = ""; th.style.maxWidth = "";
+    eachBodyCell(table, th.cellIndex, function (td) { td.style.width = ""; td.style.minWidth = ""; });
+    applyWidths(table);
+  }
+
+  function addGrip(table, th) {
+    if (th.dataset.zenGrip) return;
+    th.dataset.zenGrip = "1";
+    if (getComputedStyle(th).position === "static") th.style.position = "relative";
+    var rtl = getComputedStyle(th).direction !== "ltr";
+    var g = document.createElement("div");
+    g.className = "zen-col-grip";
+    if (!rtl) { g.style.right = "-6px"; g.style.left = "auto"; }
+    th.appendChild(g);
+    g.addEventListener("pointerdown", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      var startX = e.clientX;
+      var startW = th.getBoundingClientRect().width;
+      var lastW = Math.max(MINW, Math.round(startW));
+      var moved = false;
+      if (g.setPointerCapture) { try { g.setPointerCapture(e.pointerId); } catch (x) {} }
+      document.body.classList.add("zen-colresizing");
+      function mv(ev) {
+        var dx = rtl ? (startX - ev.clientX) : (ev.clientX - startX);
+        if (Math.abs(ev.clientX - startX) > 3) moved = true;
+        if (!moved) return;
+        lastW = Math.max(MINW, Math.round(startW + dx));
+        setCol(table, th, lastW);
+      }
+      function up() {
+        window.removeEventListener("pointermove", mv, true);
+        window.removeEventListener("pointerup", up, true);
+        window.removeEventListener("pointercancel", up, true);
+        document.body.classList.remove("zen-colresizing");
+        if (moved) commitCol(table, th, lastW); else applyWidths(table);
+      }
+      window.addEventListener("pointermove", mv, true);
+      window.addEventListener("pointerup", up, true);
+      window.addEventListener("pointercancel", up, true);
+    });
+    g.addEventListener("click", function (ce) { ce.stopPropagation(); }, true);
+    g.addEventListener("dblclick", function (e) { e.stopPropagation(); resetCol(table, th); });
+  }
+
+  function enhance(root) {
+    if (!root || !root.querySelectorAll) return;
+    var tables = root.querySelectorAll("table");
+    for (var i = 0; i < tables.length; i++) {
+      var t = tables[i];
+      var ths = t.querySelectorAll("thead th");
+      if (ths.length < 2) continue;
+      for (var j = 0; j < ths.length; j++) addGrip(t, ths[j]);
+      applyWidths(t);
+    }
+  }
+
+  /* مهم — نه debounce: جریان مداوم mutation های برنامه debounce را همیشه
+     پاک می‌کرد و enhance هرگز اجرا نمی‌شد. throttle با اجرای انتهایی */
+  var throttlePending = false;
+  function schedule() {
+    if (throttlePending) return;
+    throttlePending = true;
+    setTimeout(function () {
+      throttlePending = false;
+      try { enhance(document.body); } catch (e) {}
+    }, 200);
+  }
+  function boot() {
+    if (window.__zenColResizeOn) return;
+    window.__zenColResizeOn = 1;
+    new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
+    enhance(document.body);
+    window.addEventListener("resize", schedule);
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+})();
