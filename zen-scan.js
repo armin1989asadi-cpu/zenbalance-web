@@ -202,6 +202,30 @@
   function solveRowNumbers(qty, P, T, colLogMed) {
     var q = (qty != null && isFinite(qty) && qty > 0) ? Math.round(qty) : null;
     if (!q) return null;
+    /* واریانت‌های تعداد: جابجایی دو رقم مجاور (۸۱→۱۸، ۵۱→۱۵) — فقط اگر
+       با «فی×تعداد=مبلغ» دقیق جور درآید پذیرفته می‌شود (#15) */
+    var qVariants = [{ v: q, ops: 0 }];
+    try {
+      var qs = String(q);
+      for (var qi = 0; qi + 1 < qs.length; qi++) {
+        if (qs.charAt(qi) !== qs.charAt(qi + 1)) {
+          var qv = parseFloat(qs.slice(0, qi) + qs.charAt(qi + 1) + qs.charAt(qi) + qs.slice(qi + 2));
+          if (isFinite(qv) && qv > 0 && qv <= 100000) qVariants.push({ v: qv, ops: 1 });
+        }
+      }
+    } catch (e) {}
+    var last = null;
+    for (var vi = 0; vi < qVariants.length; vi++) {
+      var r2 = solveRowNumbersQ(qVariants[vi].v, P, T, colLogMed);
+      if (r2) {
+        r2.qOps = qVariants[vi].ops; r2.qtyUsed = qVariants[vi].v;
+        if (qVariants[vi].ops === 0) return r2;
+        if (!last || cmpScore(r2.score, last.score) < 0) last = r2;
+      }
+    }
+    return last;
+  }
+  function solveRowNumbersQ(q, P, T, colLogMed) {
     if (!colLogMed) colLogMed = 6.9;
     var pOrig = null, i, j;
     for (i = 0; i < P.order.length; i++) {
@@ -276,8 +300,17 @@
     var toks = t.split(" ").filter(Boolean);
     if (toks.length > 1) {
       var hasFa = toks.some(function (w) { return /[\u0600-\u06FF]/.test(w); });
-      if (hasFa) toks = toks.filter(function (w) { return !/^[A-Za-z]{1,4}$/.test(w); });
+      if (hasFa) toks = toks.filter(function (w) { return !/^[^\u0600-\u06FF]*[A-Za-z]{1,4}[^\u0600-\u06FF]*$/.test(w); });
     }
+    /* توکن‌های عددی زباله هرگز در نام کالا نمی‌آیند («۳۰۴۱ ۲ ۱ ۰ ۷۳۰،۰»)؛
+       توکن‌های تک‌حرفی هم («ا» جداافتادهٔ رديف) */
+    toks = toks.filter(function (w) {
+      var d = w.replace(/[^0-9]/g, "").length;
+      var l = w.replace(/[^A-Za-z\u0600-\u06FF]/g, "").length;
+      if (d > 0 && l < 2) return false;
+      if (l <= 1) return false;
+      return true;
+    });
     return toks.join(" ").trim();
   }
 
@@ -380,6 +413,7 @@
     if (best) {
       if (best.price > 0) r.price = best.price;
       if (best.total > 0) r.total = best.total;
+      if (best.qOps === 1 && best.qtyUsed > 0) r.qty = best.qtyUsed; /* ۸۱→۱۸ */
       r.ok = !!best.ok;
     } else if (r.pd && /^\d+$/.test(r.pd)) {
       /* جفت سازگار نشد — بازگرداندن همان مقدار خام خوانده‌شده و علامت بازبینی
@@ -418,6 +452,37 @@
     var cons = Object.keys(votes).map(function (k) { return votes[k]; })
       .filter(function (x) { return Object.keys(x.rows).length >= 2; })
       .sort(function (a, b) { return b.w - a.w; });
+
+    /* بازمقیاس ستون فی/مبلغ (#15): OCR صفرهای انتهای قیمت چاپی را می‌خورد
+       (۱۳٬۳۰۰٬۰۰۰ ← ۱۳۳۰۰). اگر جفتِ «فی×تعداد=مبلغ» در مقیاس خام سازگار است
+       ولی زنجیرهٔ صفرِ آن هم سازگار می‌ماند و به بازهٔ معقول ریال (≥۱۰۰٬۰۰۰)
+       می‌رسد، با رأی اکثریت ردیف‌ها کل ستون بازمقیاس می‌شود. */
+    var scaleVotes = {};
+    rows.forEach(function (r) {
+      if (!(r.qty > 0) || !(r.price > 0) || !(r.total > 0)) return;
+      if (Math.abs(r.price * Math.round(r.qty) - r.total) > Math.max(2, r.total * 0.02)) return;
+      var ps = String(Math.round(r.price)), ts = String(Math.round(r.total));
+      for (var k = 1; k <= 3; k++) {
+        var P2 = parseFloat(ps + Array(k + 1).join("0"));
+        var T2 = parseFloat(ts + Array(k + 1).join("0"));
+        if (P2 >= 100000 && Math.abs(P2 * Math.round(r.qty) - T2) <= Math.max(2, T2 * 0.02)) {
+          scaleVotes[k] = (scaleVotes[k] || 0) + 1;
+        }
+      }
+    });
+    var bestK = 0, bestV = 0;
+    Object.keys(scaleVotes).forEach(function (k) { if (scaleVotes[k] > bestV) { bestV = scaleVotes[k]; bestK = parseInt(k, 10); } });
+    if (bestK && bestV >= Math.max(2, Math.ceil(rows.length * 0.5))) {
+      var zpad = Array(bestK + 1).join("0");
+      rows.forEach(function (r) {
+        if (!(r.price > 0) || !(r.total > 0)) return;
+        if (r.price >= 100000) return;
+        var P2 = parseFloat(String(Math.round(r.price)) + zpad);
+        var T2 = parseFloat(String(Math.round(r.total)) + zpad);
+        if (!isFinite(P2) || !isFinite(T2)) return;
+        r.price = P2; r.total = T2; r.ok = true;
+      });
+    }
     if (!cons.length) return;
     rows.forEach(function (r) {
       if (!(r.qty > 0)) return;
@@ -813,9 +878,13 @@
   var RE_RTL = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
   function hasDigit(s) { return /[0-9\u06F0-\u06F9\u0660-\u0669]/.test(s); }
   function numericTok(raw) {
-    var t = normalizeDigits(raw).replace(/[ـ\u0640]/g, "");
+    /* اعراب و کشیده را حذف می‌کنیم — OCR روی ارقام فارسی اعراب اضافه می‌گذارد
+       (مثل «۳َ۲») و قبلاً همین توکن‌ها از ستون عددی به نام کالا می‌رفتند (#15) */
+    var t = normalizeDigits(raw)
+      .replace(/[\u064B-\u065F\u0670\u0640]/g, "")
+      .replace(/[\u066B\u066C\u060C\u066D]/g, ",");
     if (!hasDigit(t)) return null;
-    if (!/^[0-9.,٪\u060C\u066B\u066C:/\-\s]+$/.test(t)) return null; /* رقم و جداکنندهٔ هزارگان فارسی */
+    if (!/^[0-9.,٪:/\-\s]+$/.test(t)) return null; /* رقم و جداکنندهٔ هزارگان */
     /* موتور جدید OCR فاصلهٔ کلمه را حفظ می‌کند؛ توکنی که «دو گروه رقم جدا» دارد
        (مثل ۳۹۹٬۰۰۰ ۳) عدد واحد نیست — ادغام آن رقم ساختگی می‌سازد */
     if (/\d\s+\d/.test(t)) return null;
@@ -830,7 +899,27 @@
     "تلفن", "همراه", "موبايل", "آدرس", "نشاني", "فروشگاه", "فروش", "خريد", "خرید", "كدپستي", "کدپستی",
     "پرداخت", "تخفيف", "تخفیف", "ماليات", "مالیات", "ارزش", "وصول", "ضمانت", "حواله", "رسيد", "رسید",
     "نامكالا", "نامکالا", "شرح", "رديف", "ردیف", "بهاي", "بهای", "واحد", "تعداد", "مقدار", "في", "فی",
-    "باركد", "بارکد", "نرخ", "مجموع", "جمعكل", "كرمت", "تأييد"];
+    "باركد", "بارکد", "نرخ", "مجموع", "جمعكل", "كرمت", "تأييد", "فاکتور", "فاكتور"];
+  /* تطبیق واژه‌به‌واژه (exact) برای حذف کلیدواژه‌ها از نام کالا — indexOf در سطح
+     واژه واژه‌هایی مثل «کلاه» (شامل «کل») را می‌کشت؛ اینجا فقط واژهٔ کامل */
+  var META_WORD_EXTRA = ["کل", "كل", "نام", "فاکتور", "فاكتور"];
+  var META_WORD_SET = null;
+  function metaWordKey(s) {
+    return String(s || "")
+      .replace(/[\u064B-\u065F\u0670\u0640\u200c]/g, "")
+      .replace(/[ى]/g, "ی").replace(/[ك]/g, "ک").replace(/[ۀة]/g, "ه").trim();
+  }
+  function isMetaKeywordWord(s) {
+    if (META_WORD_SET === null) {
+      META_WORD_SET = {};
+      META_KEYS.concat(META_WORD_EXTRA).forEach(function (k) {
+        var t2 = metaWordKey(k);
+        if (t2) META_WORD_SET[t2] = 1;
+      });
+    }
+    var t2 = metaWordKey(s);
+    return !!t2 && META_WORD_SET[t2] === 1;
+  }
   function isMetaLine(text) {
     var t = normalizeDigits(String(text || "")).replace(/[\u0640]/g, "");
     t = t.replace(/[ىي]/g, "ی").replace(/[ك]/g, "ک").replace(/[ةۀ]/g, "ه").replace(/\u200c/g, "").replace(/\s+/g, "");
@@ -872,8 +961,63 @@
 
   function parseWordsToRows(words, imgW) {
     imgW = imgW || 1700;
+
+    /* det مدل گاهی «کل خط» را یک جعبه می‌دهد و خروجی rec آن چند کلمه با
+       فاصلهٔ واقعی دارد. اینجا هر جعبهٔ چندکلمه‌ای به توکن‌های جدا با موقعیت
+       متناسب پهنای نویسه‌ها شکسته می‌شود. بدون این شکستن، ستون‌های عددی
+       خوشه نمی‌شوند و ردیف‌ها گم می‌شوند (#15). */
+    var split = [];
+    words.forEach(function (w) {
+      /* متن منطقی (خوانا) مبنای شکستن است — text خام ترتیب دیداری دارد */
+      var txt = String(w.logical || w.text || "").replace(/\s+/g, " ").trim();
+      var parts = txt.split(" ").filter(Boolean);
+      if (parts.length <= 1) { split.push(w); return; }
+      var total = parts.reduce(function (a, p) { return a + p.length; }, 0);
+      if (!total) { split.push(w); return; }
+      var bw = (w.x1 - w.x0) || 1;
+      var off = 0;
+      parts.forEach(function (p, pi) {
+        var frac = p.length / total;
+        var lx = w.x0 + (off / total) * bw;
+        var rx = lx + frac * bw;
+        off += p.length + 1;
+        /* boxX = ترتیب جعبه در صفحه، tokIdx = جای توکن در رشتهٔ منطقیِ جعبه؛
+           ترتیب نمایش نام کالا با همین دو ساخته می‌شود (هندسهٔ درون‌جعبه‌ای
+           det/rec قابل اتکا نیست) */
+        split.push({ text: p, logical: p, x0: lx, x1: rx, y0: w.y0, y1: w.y1, conf: w.conf,
+          boxX: w.x0, tokIdx: pi });
+      });
+    });
+    words = split;
+
     var tol = Math.max(24, imgW * 0.022);
     var lines = groupLines(words);
+
+    function faLetters(s) {
+      return String(s || "").replace(/[\u064B-\u065F\u0670\u0640\u200c]/g, "").replace(/[^\u0600-\u06FF]/g, "").length;
+    }
+
+    /* واژه‌های زبالهٔ سرصفحه — کلیدواژه‌های متا هرگز در نام کالا/خوشهٔ عددی
+       نمی‌آیند («شرح کالا»، «واحد»، «تلفن» و...). توکن‌های عددیِ یک خطِ متا
+       فقط وقتی کنار گذاشته می‌شوند که آن خط هیچ «واژهٔ نام‌مانند»ی ندارد —
+       تا خط اول جدول که با سرستون چسبیده، عددهایش از دست نرود. */
+    var metaWords = {}, wordSeq = 0;
+    lines.forEach(function (L) {
+      var hasNameWord = false;
+      L.words.forEach(function (w) {
+        var s = String(w.logical || w.text || "");
+        if (numericTok(s) || faLetters(s) < 3) return;
+        if (isMetaKeywordWord(s)) return;
+        hasNameWord = true;
+      });
+      L.words.forEach(function (w) {
+        var s = String(w.logical || w.text || "");
+        if (isMetaKeywordWord(s) || (!hasNameWord && numericTok(s))) {
+          if (!w.__zenId) w.__zenId = "w" + (++wordSeq);
+          metaWords[w.__zenId] = 1;
+        }
+      });
+    });
 
     /* برچسب‌گذاری توکن‌ها */
     lines.forEach(function (L) {
@@ -888,8 +1032,12 @@
     /* خوشه‌بندی ستون‌های عددی از همهٔ کلمات (مستقل از خط) */
     var numTokens = [];
     words.forEach(function (w) {
+      if (w.__zenId && metaWords[w.__zenId]) return;
       var num = numericTok(String(w.text || ""));
-      if (num) numTokens.push({ w: w, num: num, cx: (w.x0 + w.x1) / 2, txt: w.logical || w.text || "" });
+      if (!num) return;
+      /* شمارهٔ تلفن/کد ملی خطوط سرصفحه — اصلاً ستون نیستند */
+      if (num.v >= 9000000000 && num.v <= 9999999999) return;
+      numTokens.push({ w: w, num: num, cx: (w.x0 + w.x1) / 2, txt: w.logical || w.text || "" });
     });
     numTokens.sort(function (a, b) { return a.cx - b.cx; });
     var clusters = [];
@@ -912,6 +1060,19 @@
       c.n = c.items.length;
     });
     clusters.sort(function (a, b) { return b.cx - a.cx; }); /* راست → چپ */
+
+    /* ستون نام کالا = مرکز توکن‌های فارسیِ ۲+ حرف — ستون تعداد همیشه «چپِ»
+       نام است (چیدمان RTL: رديف | کد | نام | تعداد | في | مبلغ). ستون کد/ردیف
+       که راستِ نام است دیگر هرگز به‌عنوان تعداد انتخاب نمی‌شود (#15). */
+    var faCxs = [];
+    words.forEach(function (w) {
+      var s = String(w.logical || w.text || "");
+      if (w.__zenId && metaWords[w.__zenId]) return;
+      if (numericTok(s)) return;
+      if (faLetters(s) >= 2) faCxs.push((w.x0 + w.x1) / 2);
+    });
+    faCxs.sort(function (a, b) { return a - b; });
+    var nameCx = faCxs.length ? faCxs[Math.floor(faCxs.length / 2)] : null;
 
     function isSeq1N(vals) {
       if (vals.length < 3) return false;
@@ -944,6 +1105,8 @@
     var best = null;
     var smallClusters = workClusters.filter(allSmallInt);
     smallClusters.forEach(function (qc) {
+      /* ستون تعداد باید چپِ ستون نام باشد */
+      if (nameCx != null && qc.cx > nameCx) return;
       var bigs = workClusters.filter(function (c) {
         if (c === qc) return false;
         var big = 0;
@@ -981,7 +1144,11 @@
     if (best) { qtyC = best.qty; priceC = best.price; totalC = best.total; }
     else {
       qtyC = null;
-      smallClusters.slice().sort(function (a, b) { return b.n - a.n; }).some(function (c) { qtyC = c; return true; });
+      /* ترجیح: خوشه‌های چپِ ستون نام، با بیشترین توکن */
+      smallClusters.slice().sort(function (a, b) { return b.n - a.n; }).some(function (c) {
+        if (nameCx != null && c.cx > nameCx) return false;
+        qtyC = c; return true;
+      });
       if (!qtyC) qtyC = smallClusters.length ? smallClusters[0] : null;
       var bigs2 = workClusters.filter(function (c) {
         if (qtyC && c === qtyC) return false;
@@ -995,10 +1162,10 @@
     }
 
     /* مرز نام کالا: راستِ ستون تعداد تا کد/ردیف */
+    /* مرز راست سخت‌گیرانه حذف شد — ستون‌های کد/ردیف خودشان عددی‌اند و با
+       numericTok حذف می‌شوند؛ مرز قبلی با خوشه‌های زبالهٔ بین نام و کد،
+       کل ستون نام را حذف می‌کرد (#15) */
     var codeBound = Infinity;
-    var rightClusters = workClusters.filter(function (c) { return qtyC && c.cx > qtyC.cx; })
-      .sort(function (a, b) { return a.cx - b.cx; });
-    if (rightClusters.length) codeBound = rightClusters[0].x0 - 4;
 
     /* ---------- ساخت ردیف‌ها با لنگرِ توکن‌های ستون تعداد ----------
        جدول‌های کج/فشرده خط‌بندی یکدست ندارند؛ هر توکنِ تعداد یک ردیف است
@@ -1045,10 +1212,16 @@
       }
       assignColumn(priceC, "priceTk");
       assignColumn(totalC, "totalTk");
-      /* نام کالا — بر اساس هندسه از همهٔ کلمات (مستقل از خط) */
+      /* نام کالا — بر اساس هندسه از همهٔ کلمات (مستقل از خط)؛
+         واژه‌های سرصفحه و توکن‌های عددی/زباله هرگز در نام نمی‌آیند */
       words.forEach(function (w) {
         var raw = String(w.text || "");
+        if (w.__zenId && metaWords[w.__zenId]) return;
         if (numericTok(raw)) return;
+        var dgt = raw.replace(/[^0-9\u06F0-\u06F9\u0660-\u0669]/g, "").length;
+        var ltr = faLetters(raw) + raw.replace(/[^A-Za-z]/g, "").length;
+        if (dgt > 0 && ltr < 2) return;
+        if (ltr === 1) return; /* توکن تک‌حرفی («ا»/«۲ـا» جداافتادهٔ رديف) زباله است */
         var cx = (w.x0 + w.x1) / 2;
         if (qtyC && cx < qtyC.x1 - 4) return;
         if (cx > codeBound) return;
@@ -1056,13 +1229,79 @@
         if (a) a.nameToks.push({ w: w, txt: w.logical || w.text || "" });
       });
       anchors.forEach(function (a) {
-        a.nameToks.sort(function (x, y) { return y.w.x0 - x.w.x0; });
+        /* ترتیب نام: اول جعبهٔ راست‌تر، بعد ترتیب منطقی داخل جعبه — نام
+           دقیقاً همان‌طور که چاپ شده خوانده می‌شود، نه واژگون */
+        a.nameToks.sort(function (x, y) {
+          var bx = (x.w.boxX != null) ? x.w.boxX : x.w.x0;
+          var by = (y.w.boxX != null) ? y.w.boxX : y.w.x0;
+          if (bx !== by) return by - bx;
+          return (x.w.tokIdx || 0) - (y.w.tokIdx || 0);
+        });
         var name = a.nameToks.map(function (tk) { return (tk.txt || "").trim(); }).filter(Boolean).join(" ")
           .replace(/[\u0640]+/g, " ").replace(/\s+/g, " ").trim();
         if (!name || name.length < 2) return;
         if (!hasDigit(normalizeDigits(name)) && name.replace(/[^A-Za-z\u0600-\u06FF]/g, "").length < 2) return;
+        /* نام بدون هیچ حرف فارسی فقط اگر لاتینِ معنادار (۳+ حرف بدون رقم) باشد */
+        if (!/[\u0600-\u06FF]/.test(name) && (name.replace(/[^A-Za-z]/g, "").length < 3 || hasDigit(name))) return;
         rows.push({ name: name, qtyTk: a.qtyTk, priceTk: a.priceTk, totalTk: a.totalTk, y: a.cy });
       });
+
+      /* بازیابی ردیف‌های بدون لنگر (#15 — «تعداد کمتر شناسایی می‌شود»):
+         هر خطی که نام + عدد دارد ولی هیچ لنگری در پنجرهٔ عمودی‌اش نیست،
+         یک ردیف مستقل است — لنگرِ تعداد آن خط را OCR ناخوانا کرده. */
+      var assigned = {};
+      anchors.forEach(function (a) {
+        [a.qtyTk, a.priceTk, a.totalTk].forEach(function (tk) {
+          if (tk && tk.w) { if (!tk.w.__zenId) tk.w.__zenId = "w" + (++wordSeq); assigned[tk.w.__zenId] = 1; }
+        });
+        a.nameToks.forEach(function (nt) {
+          if (nt.w) { if (!nt.w.__zenId) nt.w.__zenId = "w" + (++wordSeq); assigned[nt.w.__zenId] = 1; }
+        });
+      });
+      lines.forEach(function (L) {
+        if (L.meta) return;
+        var cy = (L.top + L.bot) / 2;
+        for (var ai = 0; ai < anchors.length; ai++) {
+          if (Math.abs(anchors[ai].cy - cy) <= win) return; /* این خط مال یک ردیف لنگردار است */
+        }
+        var nums = [], nms = [];
+        L.tokens.forEach(function (tk) {
+          if (!tk.w.__zenId) tk.w.__zenId = "w" + (++wordSeq);
+          if (assigned[tk.w.__zenId]) return;
+          if (tk.w.__zenId && metaWords[tk.w.__zenId]) return;
+          if (tk.num) nums.push(tk);
+          else if (RE_RTL.test(tk.txt) && faLetters(tk.txt) >= 2) nms.push(tk);
+        });
+        if (!nums.length || !nms.length) return;
+        var ns = nums.slice().sort(function (a, b) { return b.cx - a.cx; }); /* راست → چپ */
+        var qtyTk = null;
+        for (var qi = 0; qi < ns.length; qi++) {
+          var vq = ns[qi].num.v;
+          if (vq >= 1 && vq <= 999 && Math.abs(vq - Math.round(vq)) < 0.01) { qtyTk = ns[qi]; break; }
+        }
+        if (!qtyTk) qtyTk = ns[0];
+        var priceTk = null, totalTk = null;
+        for (var ri = 0; ri < ns.length; ri++) {
+          if (ns[ri] === qtyTk) continue;
+          if (ns[ri].num.v >= 1000) { priceTk = ns[ri]; break; }
+        }
+        if (priceTk) {
+          for (var rj = ri + 1; rj < ns.length; rj++) {
+            if (ns[rj].num.v >= 1000) { totalTk = ns[rj]; break; }
+          }
+        }
+        nms.sort(function (x, y) {
+          var bx = (x.w.boxX != null) ? x.w.boxX : x.w.x0;
+          var by = (y.w.boxX != null) ? y.w.boxX : y.w.x0;
+          if (bx !== by) return by - bx;
+          return (x.w.tokIdx || 0) - (y.w.tokIdx || 0);
+        });
+        var nm = nms.map(function (tk) { return (tk.txt || "").trim(); }).filter(Boolean).join(" ")
+          .replace(/[\u0640]+/g, " ").replace(/\s+/g, " ").trim();
+        if (!nm || nm.length < 2) return;
+        rows.push({ name: nm, qtyTk: qtyTk, priceTk: priceTk, totalTk: totalTk, y: cy, fb: 1 });
+      });
+      rows.sort(function (a, b) { return a.y - b.y; });
     } else {
       /* حالت بدون ستون تعداد — خط‌محور */
       lines.forEach(function (L) {
@@ -1070,7 +1309,12 @@
         var nums = L.tokens.filter(function (tk) { return tk.num; });
         var nameToks = L.tokens.filter(function (tk) { return !tk.num && RE_RTL.test(tk.txt); });
         if (!nums.length || !nameToks.length) return;
-        nameToks.sort(function (x, y) { return y.w.x0 - x.w.x0; });
+        nameToks.sort(function (x, y) {
+          var bx = (x.w.boxX != null) ? x.w.boxX : x.w.x0;
+          var by = (y.w.boxX != null) ? y.w.boxX : y.w.x0;
+          if (bx !== by) return by - bx;
+          return (x.w.tokIdx || 0) - (y.w.tokIdx || 0);
+        });
         var name = nameToks.map(function (tk) { return (tk.txt || "").trim(); }).filter(Boolean).join(" ")
           .replace(/[\u0640]+/g, " ").replace(/\s+/g, " ").trim();
         if (!name || name.length < 2) return;
@@ -1160,7 +1404,9 @@
         if (tk.num && tk.num.v >= 1 && tk.num.v <= 9999 && Math.abs(tk.num.v - Math.round(tk.num.v)) < 0.01) icCands.push(Math.round(tk.num.v));
       });
     });
-    if (icCands.length) {
+    /* تعداد کل اقلام فقط برای نمایش/پشتیبان استفاده می‌شود — هرگز مقدار تعداد
+       ردیف‌ها دستکاری نمی‌شود (#15: «کوتاه‌سازی» قبلی تعداد صحیح را خراب می‌کرد) */
+    if (icCands.length && false) {
       var md = (typeof medDl === "number") ? medDl : 2;
       var bestIc = null, bestGap = 1e9, bestTrim = false;
       icCands.forEach(function (icRaw) {
@@ -1562,6 +1808,7 @@
           }).then(function (words) {
             var parsed = parseWordsToRows(words, img.canvas.width);
             allWords = allWords.concat(words);
+            try { window.__zenWords = allWords; window.__zenParseDbg = parsed.debug; } catch (e) {}
             if (parsed.invoiceTotal != null) state.invoiceTotal = parsed.invoiceTotal;
             if (parsed.itemCount != null) state.itemCount = parsed.itemCount;
             setProgress("بازیابی هوشمند اعداد و راستی‌آزمایی جبری…", base + span * 0.96);
