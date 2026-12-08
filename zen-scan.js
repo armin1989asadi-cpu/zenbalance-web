@@ -269,6 +269,10 @@
       t = t.replace(/(..+)\1+/g, "$1").replace(/(.)\1{2,}/g, "$1");
     } while (t !== prev);
     /* حذف لقمه‌های لاتین کوتاه زائد وقتی متن فارسی موجود است */
+    /* اتصال وندهای جداشده + نیم‌فاصلهٔ استاندارد فارسی (خروجی موتور جدید
+       فاصله‌های واقعی دارد؛ «فیلتر ها» → «فیلترها»، «می شود» → «می‌شود») */
+    t = t.replace(/(\S) (\u0647\u0627|\u0647\u0627\u06CC|\u062A\u0631|\u062A\u0631\u06CC\u0646)(?=$| )/g, "$1$2");
+    t = t.replace(/(\u0645\u06CC|\u0646\u0645\u06CC|\u0628\u06CC) /g, "$1\u200c");
     var toks = t.split(" ").filter(Boolean);
     if (toks.length > 1) {
       var hasFa = toks.some(function (w) { return /[\u0600-\u06FF]/.test(w); });
@@ -369,6 +373,9 @@
     expandCandidates(T, digitsOf(r.td));
     (pVariants || []).forEach(function (ds) { expandCandidates(P, ds); });
     (tVariants || []).forEach(function (ds) { expandCandidates(T, ds); });
+    /* برای اجماع بین‌ردیفی قیمت — فهرست کاندیدهای عددی همین ردیف */
+    r._pvals = P.order.map(function (k) { return P.map[k]; });
+    r._tvals = T.order.map(function (k) { return T.map[k]; });
     var best = solveRowNumbers(r.qty, P, T, medLen);
     if (best) {
       if (best.price > 0) r.price = best.price;
@@ -391,6 +398,51 @@
     expandCandidates(T, r.total > 0 ? String(Math.round(r.total)) : null);
     var best = solveRowNumbers(r.qty, P, T, 6.9);
     if (best) { r.price = best.price; r.total = best.total; r.ok = !!best.ok; }
+  }
+
+  /* اجماع بین‌ردیفی قیمت (#15): قیمت چاپ‌شدهٔ یکسان در چند ردیف باید یکی
+     بماند. اگر حل فردی ردیف‌ها قیمت‌های متفاوت نوشت اما رأی چندردیفی در
+     کاندیدهای همان ردیف هم هست و با مبلغ خود ردیف سازگار است → اصلاح */
+  function consensusPrices(rows) {
+    if (!rows || rows.length < 2) return;
+    var votes = {};
+    rows.forEach(function (r) {
+      (r._pvals || []).forEach(function (c) {
+        var w = c.ops === 0 ? 4 : (c.ops === 1 ? 2 : 1);
+        var k = String(c.v);
+        if (!votes[k]) votes[k] = { v: c.v, w: 0, rows: {} };
+        votes[k].w += w;
+        votes[k].rows[r.name || ("#" + (r.y || 0))] = 1;
+      });
+    });
+    var cons = Object.keys(votes).map(function (k) { return votes[k]; })
+      .filter(function (x) { return Object.keys(x.rows).length >= 2; })
+      .sort(function (a, b) { return b.w - a.w; });
+    if (!cons.length) return;
+    rows.forEach(function (r) {
+      if (!(r.qty > 0)) return;
+      var my = {};
+      (r._pvals || []).forEach(function (c) { my[String(c.v)] = c.ops; });
+      var cur = (r.price != null && my[String(r.price)] !== undefined) ? r.price : null;
+      for (var i = 0; i < cons.length; i++) {
+        var K = cons[i].v;
+        if (cur === K) break; /* همین مقدار — کاری لازم نیست */
+        if (my[String(K)] === undefined) continue; /* در کاندیدهای این ردیف نیست */
+        var q = Math.round(r.qty);
+        var tOk = false;
+        if (r.total > 0) tOk = Math.abs(K * q - r.total) <= Math.max(2, r.total * 0.015);
+        if (!tOk) {
+          tOk = (r._tvals || []).some(function (c) {
+            return Math.abs(c.v - K * q) <= Math.max(2, K * q * 0.001);
+          });
+        }
+        if (!tOk && r.total > 0) continue; /* با مبلغ خود ردیف نمی‌سازد */
+        r.price = K;
+        if (r.total > 0 && Math.abs(K * q - r.total) > Math.max(2, r.total * 0.015)) r.total = K * q;
+        r.ok = true;
+        break;
+      }
+    });
   }
 
   function enrichRows(rows, canvas, engine) {
@@ -418,7 +470,10 @@
         });
       });
     });
-    return chain.then(function () { return rows; });
+    return chain.then(function () {
+      try { consensusPrices(rows); } catch (e) {}
+      return rows;
+    });
   }
 
 
@@ -761,6 +816,9 @@
     var t = normalizeDigits(raw).replace(/[ـ\u0640]/g, "");
     if (!hasDigit(t)) return null;
     if (!/^[0-9.,٪\u060C\u066B\u066C:/\-\s]+$/.test(t)) return null; /* رقم و جداکنندهٔ هزارگان فارسی */
+    /* موتور جدید OCR فاصلهٔ کلمه را حفظ می‌کند؛ توکنی که «دو گروه رقم جدا» دارد
+       (مثل ۳۹۹٬۰۰۰ ۳) عدد واحد نیست — ادغام آن رقم ساختگی می‌سازد */
+    if (/\d\s+\d/.test(t)) return null;
     var v = toNumber(t);
     if (!isFinite(v)) return null;
     return { v: v, digits: t.replace(/[^0-9.]/g, "") };
@@ -857,6 +915,7 @@
 
     function isSeq1N(vals) {
       if (vals.length < 3) return false;
+      if (Math.abs(vals[0] - 1) > 0.01) return false; /* ستون ردیف دقیقاً از ۱ شروع می‌شود */
       var ok = 0;
       for (var i = 0; i < vals.length; i++) {
         var v = vals[i];
@@ -873,8 +932,11 @@
       return true;
     }
 
-    /* ردیف: ستون شمارهٔ ردیف — حذف از تحلیل نقش‌ها */
-    var rowIdxClusters = clusters.filter(function (c) { return isSeq1N(c.vals); });
+    /* ردیف: ستون شمارهٔ ردیف — فقط وقتی «دو» خوشهٔ ترتیبی هست (ردیف + تعداد
+       ۱..N)، راست‌ترین ردیف است و حذف می‌شود؛ تک‌خوشهٔ ترتیبی همان تعداد است */
+    var seqClusters = clusters.filter(function (c) { return isSeq1N(c.vals); })
+      .sort(function (a, b) { return b.cx - a.cx; }); /* راست → چپ */
+    var rowIdxClusters = seqClusters.length >= 2 ? [seqClusters[0]] : [];
     var workClusters = clusters.filter(function (c) { return rowIdxClusters.indexOf(c) < 0; });
 
     /* شناسایی بهترین سه‌گانهٔ (تعداد، فی، مبلغ) — فقط اگر حداقل ۲ ردیف سازگار باشد */
@@ -958,16 +1020,31 @@
         });
         return bd <= win ? bi : null;
       }
-      /* فی و مبلغ */
-      [priceC, totalC].forEach(function (c, ci) {
-        if (!c) return;
-        c.items.forEach(function (tk) {
-          var a = nearestAnchor(tk);
-          if (!a) return;
-          if (ci === 0) { if (!a.priceTk || Math.abs(tk.num.v) < Math.abs(a.priceTk.num.v)) a.priceTk = tk; }
-          else { if (!a.totalTk || Math.abs(tk.num.v) > Math.abs(a.totalTk.num.v)) a.totalTk = tk; }
+      /* فی و مبلغ — تخصیص ترتیبی: توکن‌های هر ستون بر اساس y مرتب و یک‌به‌یک
+         به لنگرها (ردیف‌ها) متناظر می‌شوند. نسخهٔ قبلی با «کوچک‌ترین برای فی /
+         بزرگ‌ترین برای مبلغ» توکن ردیف مجاور را به ردیف اشتباه می‌داد و
+         قیمت‌های یکسان را متفاوت می‌نوشت (#15) */
+      function assignColumn(col, key) {
+        if (!col || !col.items || !col.items.length) return;
+        var toks = col.items.slice().sort(function (x, y) {
+          return (x.w.y0 + x.w.y1) / 2 - (y.w.y0 + y.w.y1) / 2;
         });
-      });
+        var used = new Array(anchors.length).fill(false);
+        toks.forEach(function (tk) {
+          var cy = (tk.w.y0 + tk.w.y1) / 2;
+          var bi = -1, bd = 1e9;
+          for (var i = 0; i < anchors.length; i++) {
+            if (used[i]) continue;
+            var d = Math.abs(cy - anchors[i].cy);
+            if (d < bd) { bd = d; bi = i; }
+          }
+          if (bi < 0 || bd > win) return;
+          used[bi] = true;
+          anchors[bi][key] = tk;
+        });
+      }
+      assignColumn(priceC, "priceTk");
+      assignColumn(totalC, "totalTk");
       /* نام کالا — بر اساس هندسه از همهٔ کلمات (مستقل از خط) */
       words.forEach(function (w) {
         var raw = String(w.text || "");
@@ -1277,7 +1354,8 @@
      رابط کاربری اسکن
      ============================================================ */
   var ov = null;
-  var state = { images: [], rows: [], products: [], stores: [], persons: [], meta: null, rawText: "" };
+  var state = { images: [], rows: [], products: [], stores: [], persons: [], meta: null, rawText: "",
+    mode: jget("zen_scan_mode", "local") === "cloud" ? "cloud" : "local" };
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -1362,9 +1440,60 @@
     var hint = el("div", "zen-scan-hint", "تصویر باید واضح، صاف و پرنور باشد؛ همهٔ ردیف‌ها داخل کادر تصویر باشند. هر تعداد صفحه می‌توانید اضافه کنید.");
     b.appendChild(hint);
 
+    /* انتخاب موتور: محلی (پیش‌فرض، آفلاین) یا ابری Gemini (اختیاری، دقیق‌تر) */
+    var modewrap = el("div", "zen-scan-modewrap");
+    var modelbl = el("div", "zen-scan-modelbl", "موتور شناسایی:");
+    modewrap.appendChild(modelbl);
+    var modebtns = el("div", "zen-scan-moderow");
+    var btnLocal = el("button", "zen-scan-mode" + (state.mode === "cloud" ? "" : " on"));
+    btnLocal.type = "button";
+    btnLocal.textContent = "⚙ محلی (آفلاین)";
+    var btnCloud = el("button", "zen-scan-mode" + (state.mode === "cloud" ? " on" : ""));
+    btnCloud.type = "button";
+    btnCloud.textContent = "☁ ابری (Gemini — دقیق‌تر)";
+    modebtns.appendChild(btnLocal); modebtns.appendChild(btnCloud);
+    modewrap.appendChild(modebtns);
+
+    var cloudcfg = el("div", "zen-scan-cloudcfg");
+    cloudcfg.style.display = state.mode === "cloud" ? "" : "none";
+    var cfg = jget("zen_scan_cloud", null) || {};
+    var keyW = el("div", "zen-scan-field");
+    keyW.appendChild(el("label", null, "کلید API گوگل (AI Studio):"));
+    var keyIn = el("input");
+    keyIn.type = "password";
+    keyIn.placeholder = "AIza… — کلید رایگان از aistudio.google.com/app/apikey";
+    keyIn.value = cfg.key || "";
+    keyW.appendChild(keyIn);
+    cloudcfg.appendChild(keyW);
+    var mdlW = el("div", "zen-scan-field");
+    mdlW.appendChild(el("label", null, "نام مدل:"));
+    var mdlIn = el("input");
+    mdlIn.type = "text";
+    mdlIn.placeholder = "gemini-3.5-flash-lite";
+    mdlIn.value = cfg.model || "";
+    mdlW.appendChild(mdlIn);
+    cloudcfg.appendChild(mdlW);
+    var cloudhint = el("div", "zen-scan-hint", "موتور ابری تصویر را به سرور گوگل می‌فرستد و خروجی بسیار دقیق‌تری می‌دهد؛ به اینترنت و کلید رایگان AI Studio نیاز دارد و کاملاً از موتور محلی جداست.");
+    cloudcfg.appendChild(cloudhint);
+    modewrap.appendChild(cloudcfg);
+    b.appendChild(modewrap);
+
+    function persistMode() {
+      jset("zen_scan_mode", state.mode);
+      jset("zen_scan_cloud", { key: keyIn.value.trim(), model: mdlIn.value.trim() });
+    }
+    keyIn.addEventListener("change", persistMode);
+    mdlIn.addEventListener("change", persistMode);
+    btnLocal.addEventListener("click", function () {
+      state.mode = "local"; persistMode(); renderPicker();
+    });
+    btnCloud.addEventListener("click", function () {
+      state.mode = "cloud"; persistMode(); renderPicker();
+    });
+
     var start = el("button", "zen-scan-btn zen-scan-go");
     start.type = "button";
-    start.textContent = "شروع شناسایی هوشمند";
+    start.textContent = state.mode === "cloud" ? "شروع شناسایی با موتور ابری" : "شروع شناسایی هوشمند";
     start.disabled = !state.images.length;
     start.addEventListener("click", function () { runScan().catch(function (e) { setProgress(null); toast(e.message || String(e), true); }); });
     b.appendChild(start);
@@ -1414,6 +1543,8 @@
   /* ---------- اجرای OCR روی همهٔ تصاویر ---------- */
   function runScan() {
     if (!state.images.length) return Promise.resolve();
+    /* موتور انتخابی کاربر: ابری (Gemini) یا محلی (آفلاین) — دو مسیر کاملاً مجزا */
+    if (state.mode === "cloud") return runScanCloud();
     return ensurePpOcr(function (t) { setProgress(t, 6); })
       .catch(function () { return null; })
       .then(function (engine) {
@@ -1512,6 +1643,125 @@
           renderReview();
         }
       });
+    });
+  }
+
+  /* ============================================================
+     موتور ابری Gemini — حالت اختیاری و کاملاً مجزا از اسکن محلی
+     کلید API در localStorage ذخیره می‌شود؛ بدون کلید اجرا نمی‌شود.
+     ============================================================ */
+  var GEMINI_PROMPT = [
+    "تصویر یک فاکتور خرید است. فقط اطلاعات را استخراج کن؛ هیچ عددی را محاسبه، تکمیل یا حدس نزن.",
+    "خروجی فقط و فقط JSON با این ساختار باشد:",
+    '{"items":[{"name":"نام کامل کالا","qty":0,"unit_price":0,"total":0}],"invoice_total":0}',
+    "قواعد:",
+    "- name: دقیقاً همان حروف چاپ‌شده با فاصله‌های واقعی؛ اصلاح املایی و تغییر نکن و کد کالا را در نام نیاور.",
+    "- اعداد را فقط با رقم لاتین بنویس (ارقام فارسی/عربی را تبدیل کن) و جداکنندهٔ هزارگان را حذف کن.",
+    "- qty فقط مقدار ستون «تعداد»؛ unit_price فقط ستون «فی/قیمت واحد»؛ total فقط ستون «مبلغ کل/مبلغ».",
+    "- اگر ستونی برای یک ردیف در فاکتور نیست، null بگذار؛ هیچ مقداری از ستون دیگر کپی نکن.",
+    "- خطوط سرصفحه/ته‌صفحه (جمع، تخفیف، مالیات، مهر، آدرس و...) در items نیاور.",
+    "- invoice_total: عدد جمع کل نهایی فاکتور اگر چاپ شده، وگرنه null.",
+    "- هیچ متنی خارج از JSON ننویس."
+  ].join("\n");
+
+  function geminiInvoice(dataUrl, key, model) {
+    var b64 = String(dataUrl).split(",")[1] || "";
+    var url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent";
+    var body = {
+      contents: [{
+        parts: [
+          { inlineData: { mimeType: "image/jpeg", data: b64 } },
+          { text: GEMINI_PROMPT }
+        ]
+      }],
+      generationConfig: { temperature: 0, responseMimeType: "application/json" }
+    };
+    return fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify(body)
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) {
+          var msg = j && j.error && j.error.message ? j.error.message : ("HTTP " + r.status);
+          throw new Error(msg);
+        }
+        var cand = (j.candidates && j.candidates[0]) || null;
+        var txt = "";
+        if (cand && cand.content && cand.content.parts) {
+          txt = cand.content.parts.map(function (p) { return p.text || ""; }).join("");
+        }
+        txt = String(txt || "").trim().replace(/^```(json)?/i, "").replace(/```$/, "").trim();
+        var data = null;
+        try { data = JSON.parse(txt); } catch (e) {
+          var m = txt.match(/\{[\s\S]*\}/);
+          if (m) { try { data = JSON.parse(m[0]); } catch (e2) {} }
+        }
+        if (!data) throw new Error("پاسخ موتور ابری قابل تحلیل نبود");
+        return data;
+      });
+    });
+  }
+
+  function runScanCloud() {
+    var cfg = jget("zen_scan_cloud", null) || {};
+    var key = String(cfg.key || "").trim();
+    if (!key) {
+      toast("کلید API موتور ابری را در تنظیمات همین پنجره وارد کنید", true);
+      renderPicker();
+      return Promise.resolve();
+    }
+    var model = String(cfg.model || "").trim() || "gemini-3.5-flash-lite";
+    setProgress("بارگیری انبار و ارسال تصاویر به موتور ابری…", 8);
+    return loadContext().then(function () {
+      var allRows = [];
+      var n = state.images.length;
+      var chain = Promise.resolve();
+      state.images.forEach(function (im, idx) {
+        chain = chain.then(function () {
+          var base = 10 + (idx / n) * 72;
+          setProgress("شناسایی صفحهٔ " + (idx + 1) + " از " + n + " با موتور ابری…", base + 14);
+          return geminiInvoice(im.dataUrl, key, model).then(function (data) {
+            var items = (data && data.items) || [];
+            items.forEach(function (it) {
+              var name = String(it && it.name == null ? "" : it.name).trim();
+              if (!name) return;
+              var qty = Number(it.qty == null ? NaN : it.qty);
+              var price = Number(it.unit_price == null ? NaN : it.unit_price);
+              var total = Number(it.total == null ? NaN : it.total);
+              if (!isFinite(qty) || qty <= 0) qty = 0;
+              if (!isFinite(price) || price < 0) price = 0;
+              if (!isFinite(total) || total < 0) total = 0;
+              if (!total && qty && price) total = qty * price;
+              if (!price && qty && total && total % qty === 0) price = Math.round(total / qty);
+              if (!qty && price && total && price > 0) { var q2 = total / price; if (Math.abs(q2 - Math.round(q2)) < 0.01) qty = Math.round(q2); }
+              allRows.push({ name: name, qty: qty, price: price, total: total, ok: true, y: allRows.length });
+            });
+            if (data && data.invoice_total) state.invoiceTotal = data.invoice_total;
+          }).catch(function (e) {
+            toast("خطای موتور ابری: " + (e && e.message ? e.message : e), true);
+          });
+        });
+      });
+      return chain.then(function () {
+        state.rawText = "";
+        if (!allRows.length) {
+          setProgress(null);
+          toast("موتور ابری ردیفی برنگرداند — کلید/مدل و اینترنت را بررسی کنید یا موتور محلی را انتخاب کنید", true);
+          renderPicker();
+          return;
+        }
+        setProgress("تطبیق کالاها با انبار…", 94);
+        var rows = allRows.map(function (r) { return buildRow(r); });
+        matchRows(rows);
+        state.rows = rows;
+        setProgress(null);
+        renderReview();
+      });
+    }).catch(function (e) {
+      setProgress(null);
+      toast("خطای موتور ابری: " + (e && e.message ? e.message : e), true);
+      renderPicker();
     });
   }
 
@@ -1922,6 +2172,8 @@
     solveRowValues: solveRowValues,
     cleanOcrName: cleanOcrName,
     digitsOf: digitsOf,
+    numericTok: numericTok,
+    consensusPrices: consensusPrices,
     /* فقط برای تست خودکار: اسکن یک تصویر با URL */
     scanFileUrl: function (url) {
       return fetch(url).then(function (r) { return r.blob(); }).then(function (b) {

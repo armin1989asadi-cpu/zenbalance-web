@@ -2310,9 +2310,17 @@
 })();
 
 /* =====================================================================
-   تغییر اندازهٔ دستی ستون‌ها — همهٔ جدول‌های برنامه
-   لبهٔ انتهایی هر ستون را نگه دارید و بکشید؛ دوبار کلیک = بازنشانی ستون
-   عرض‌ها ذخیره می‌شوند و با تنظیمات «ستون‌ها»ی خود جدول‌ها هم‌گام است
+   تغییر اندازهٔ دستی ستون‌ها — همهٔ جدول‌های برنامه (نسخهٔ سبک — ضدکرش)
+   لبهٔ انتهایی هر ستون را نگه دارید و بکشید؛ دوبار کلیک = بازنشانی ستون.
+   نکات کارایی (رفع کرش APK بعد از ورود):
+   - هر جدول فقط یک‌بار پردازش می‌شود (dataset.zenW)؛ بعد از رندر مجدد React
+     دوباره پردازش می‌شود (پرچم با نودهای جدید از بین می‌رود).
+   - عرض ستون با th و <colgroup><col> اعمال می‌شود؛ هیچ style روی سلول‌های
+     بدنه نوشته نمی‌شود (قبلاً برای هزاران سلول style نوشته می‌شد = OOM).
+   - شناسهٔ جدول و کلید ستون‌ها یک‌بار در dataset کش می‌شود؛ fiber React در
+     هر چرخه پیمایش نمی‌شود.
+   - MutationObserver با debounce انتهایی (mutation-stream نباید اجرای
+     انتهایی را لغو کند) و گارد busy.
    ===================================================================== */
 (function () {
   if (window.__zenColResize) return;
@@ -2325,7 +2333,7 @@
   var saveT = null;
   function save() {
     clearTimeout(saveT);
-    saveT = setTimeout(function () { try { localStorage.setItem(SHADOW, JSON.stringify(shadow)); } catch (e) {} }, 150);
+    saveT = setTimeout(function () { try { localStorage.setItem(SHADOW, JSON.stringify(shadow)); } catch (e) {} }, 300);
   }
 
   function fiberOf(node) {
@@ -2342,25 +2350,39 @@
     }
     return null;
   }
-  /* شناسهٔ پایدار جدول — ترجیحاً همان کلید zen-cols خودِ برنامه */
+  /* شناسهٔ پایدار جدول — یک‌بار محاسبه و در dataset کش می‌شود */
   function tableId(table) {
-    var fi = fiberOf(table);
-    if (fi) {
-      var mp = tableProps(fi);
-      if (mp) {
-        var base = mp.tableKey || mp.csvName;
-        if (!base) { try { base = mp.columns.map(function (c) { return c.key; }).join("|"); } catch (e) {} }
-        if (base) return "app:" + String(base);
+    if (table.dataset.zenWid) return table.dataset.zenWid;
+    var id = null;
+    try {
+      var fi = fiberOf(table);
+      if (fi) {
+        var mp = tableProps(fi);
+        if (mp) {
+          var base = mp.tableKey || mp.csvName;
+          if (!base && mp.columns) { base = mp.columns.map(function (c) { return c.key; }).join("|"); }
+          if (base) id = "app:" + String(base);
+        }
       }
+    } catch (e) {}
+    if (!id) {
+      var ths = table.querySelectorAll("thead th");
+      var sig = [];
+      for (var i = 0; i < ths.length; i++) sig.push((ths[i].textContent || "").trim());
+      id = "dom:" + (location.hash || location.pathname).split("?")[0] + ":" + sig.join("|").slice(0, 220);
     }
-    var ths = table.querySelectorAll("thead th");
-    var sig = [];
-    for (var i = 0; i < ths.length; i++) sig.push((ths[i].textContent || "").trim());
-    return "dom:" + (location.hash || location.pathname).split("?")[0] + ":" + sig.join("|").slice(0, 220);
+    try { table.dataset.zenWid = id; } catch (e) {}
+    return id;
   }
   function colKeyOf(th) {
-    var fi = fiberOf(th);
-    return fi && fi.key != null ? String(fi.key) : null;
+    if (th.dataset.zenKey !== undefined) return th.dataset.zenKey || null;
+    var k = null;
+    try {
+      var fi = fiberOf(th);
+      k = fi && fi.key != null ? String(fi.key) : null;
+    } catch (e) {}
+    try { th.dataset.zenKey = k || ""; } catch (e) {}
+    return k;
   }
   function isNameCol(th) {
     var t = (th.textContent || "").trim();
@@ -2372,15 +2394,27 @@
     return { id: id, w: shadow[id] };
   }
 
-  function eachBodyCell(table, idx, fn) {
-    var tbs = table.tBodies;
-    for (var r = 0; r < tbs.length; r++) {
-      var rows = tbs[r].rows;
-      for (var j = 0; j < rows.length; j++) {
-        var td = rows[j].cells[idx];
-        if (td) fn(td);
+  /* colgroup پایدار — درخت <col> هم‌اندازهٔ ستون‌های thead */
+  function colOf(table, idx, create) {
+    var ths = table.querySelectorAll("thead th");
+    var n = ths.length;
+    var cg = table.querySelector("colgroup");
+    if (cg) {
+      var cols = cg.querySelectorAll("col");
+      if (cols.length !== n) {
+        if (cg.parentNode === table) table.removeChild(cg);
+        cg = null;
+      } else if (cols[idx]) {
+        return cols[idx];
       }
     }
+    if (!create || !n) return null;
+    cg = document.createElement("colgroup");
+    for (var i = 0; i < n; i++) cg.appendChild(document.createElement("col"));
+    /* colgroup باید قبل از thead باشد */
+    if (table.tHead && table.tHead.parentNode === table) table.insertBefore(cg, table.tHead);
+    else table.insertBefore(cg, table.firstChild);
+    return cg.querySelectorAll("col")[idx] || null;
   }
 
   function applyWidths(table) {
@@ -2392,19 +2426,20 @@
       var ck = colKeyOf(th) || String(i);
       var w = ref.w[ck] != null ? Number(ref.w[ck]) : null;
       var nameCol = isNameCol(th);
+      var col = colOf(table, i, w != null);
       if (w != null && w >= MINW) {
         th.style.width = w + "px";
         th.style.minWidth = w + "px";
         th.style.maxWidth = "none";
-        eachBodyCell(table, th.cellIndex, function (td) { td.style.width = w + "px"; td.style.minWidth = ""; });
-      } else if (nameCol) {
-        th.style.minWidth = NAME_MIN + "px";
-        eachBodyCell(table, th.cellIndex, function (td) { td.style.minWidth = NAME_MIN + "px"; });
+        if (col) { col.style.width = w + "px"; col.style.minWidth = w + "px"; }
+      } else {
+        if (col) { col.style.width = ""; col.style.minWidth = ""; }
+        if (nameCol) {
+          th.style.minWidth = NAME_MIN + "px";
+          if (col) col.style.minWidth = NAME_MIN + "px";
+        }
       }
-      if (nameCol) {
-        th.classList.add("zen-namecol");
-        eachBodyCell(table, th.cellIndex, function (td) { td.classList.add("zen-namecell"); });
-      }
+      if (nameCol) th.classList.add("zen-namecol");
     }
   }
 
@@ -2412,7 +2447,8 @@
     th.style.width = w + "px";
     th.style.minWidth = w + "px";
     th.style.maxWidth = "none";
-    eachBodyCell(table, th.cellIndex, function (td) { td.style.width = w + "px"; td.style.minWidth = ""; });
+    var col = colOf(table, th.cellIndex, true);
+    if (col) { col.style.width = w + "px"; col.style.minWidth = w + "px"; }
   }
 
   function commitCol(table, th, w) {
@@ -2449,7 +2485,8 @@
       }
     } catch (e) {}
     th.style.width = ""; th.style.minWidth = ""; th.style.maxWidth = "";
-    eachBodyCell(table, th.cellIndex, function (td) { td.style.width = ""; td.style.minWidth = ""; });
+    var col = colOf(table, th.cellIndex, true);
+    if (col) { col.style.width = ""; col.style.minWidth = ""; }
     applyWidths(table);
   }
 
@@ -2493,34 +2530,56 @@
     g.addEventListener("dblclick", function (e) { e.stopPropagation(); resetCol(table, th); });
   }
 
+  /* هر جدول فقط یک‌بار؛ خطای یک جدول بقیه را نمی‌کند */
   function enhance(root) {
     if (!root || !root.querySelectorAll) return;
     var tables = root.querySelectorAll("table");
     for (var i = 0; i < tables.length; i++) {
       var t = tables[i];
-      var ths = t.querySelectorAll("thead th");
-      if (ths.length < 2) continue;
-      for (var j = 0; j < ths.length; j++) addGrip(t, ths[j]);
-      applyWidths(t);
+      try {
+        if (t.dataset.zenW === "1") continue;
+        var ths = t.querySelectorAll("thead th");
+        if (ths.length < 2) continue;
+        for (var j = 0; j < ths.length; j++) addGrip(t, ths[j]);
+        applyWidths(t);
+        t.dataset.zenW = "1";
+      } catch (e) {}
     }
   }
 
-  /* مهم — نه debounce: جریان مداوم mutation های برنامه debounce را همیشه
-     پاک می‌کرد و enhance هرگز اجرا نمی‌شد. throttle با اجرای انتهایی */
-  var throttlePending = false;
+  /* زمان‌بندی با rAF + گارد فاصلهٔ زمانی — بدون تایمر زنجیره‌ای؛ تایمرهای
+     متعدد در صفحهٔ پنهان با throttling سنگین کروم عملاً از کار می‌افتند
+     (۱ فراخوانی در دقیقه) و enhance می‌مُرد. rAF در پس‌زمینه متوقف می‌شود
+     و با visibilitychange دوباره راه می‌افتد. */
+  var rafPending = false, lastRun = 0, busy = false, again = false;
+  function rafFn(f) {
+    if (window.requestAnimationFrame) return window.requestAnimationFrame(f);
+    return setTimeout(f, 120);
+  }
   function schedule() {
-    if (throttlePending) return;
-    throttlePending = true;
-    setTimeout(function () {
-      throttlePending = false;
+    if (busy) { again = true; return; }
+    if (rafPending) return;
+    rafPending = true;
+    rafFn(function tick() {
+      rafPending = false;
+      if (busy) { again = true; return; }
+      var now = Date.now();
+      if (now - lastRun < 220) { schedule(); return; } /* از طریق rAF صبر می‌کند */
+      lastRun = now;
+      busy = true;
       try { enhance(document.body); } catch (e) {}
-    }, 200);
+      busy = false;
+      if (again) { again = false; schedule(); }
+    });
   }
   function boot() {
     if (window.__zenColResizeOn) return;
     window.__zenColResizeOn = 1;
-    new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
-    enhance(document.body);
+    try {
+      new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
+    } catch (e) {}
+    schedule();
+    try { document.addEventListener("visibilitychange", function () { if (!document.hidden) schedule(); }); } catch (e) {}
     window.addEventListener("resize", schedule);
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);

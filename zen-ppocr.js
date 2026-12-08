@@ -186,7 +186,13 @@
         var base = t * C, best = 0, bv = -1;
         for (var c = 1; c < C; c++) { var v = logits[base + c]; if (v > bv) { bv = v; best = c; } }
         if (best !== 0 && best !== prev) {
-          var ch = best <= chars.length ? (chars[best - 1] || "") : "";
+          /* نگاشت کلاس‌های مدل: ۰=blank، ۱..N=دیکشنری، N+1=فاصلهٔ کلمه
+             (مدل PP-OCRv5 با use_space_char یک کلاس «فاصله» هم دارد؛
+              قبلاً همین کلاس حذف می‌شد و همهٔ کلمات به‌هم می‌چسبیدند) */
+          var ch;
+          if (best <= chars.length) ch = chars[best - 1] || "";
+          else if (best === chars.length + 1) ch = " ";
+          else ch = "";
           out += ch;
           confSum += bv; confN++;
         }
