@@ -1136,3 +1136,63 @@ body.zen-colresizing *{cursor:col-resize!important;}
 /* گروه/زیرگروه در جدول بازبینی اسکن */
 .zen-scan-gs{display:flex;flex-direction:column;gap:4px;min-width:120px}
 .zen-scan-in.gs{width:100%;padding:6px 8px;font-size:11.5px;border-radius:8px}
+
+/* ============================================================
+   پنجره‌ها در موبایل — «شیت» تمام‌عرض از پایین صفحه
+   در صفحه‌های کوچک، Dialog و AlertDialog به‌جای جعبهٔ شناورِ وسط
+   صفحه — که جدول‌ها و فرم‌ها را له می‌کند — به‌صورت شیت تمام‌عرض
+   از پایین باز می‌شوند. برای هر دو پوستهٔ کلاسیک و مدرن اعمال
+   می‌شود؛ در دسکتاپ (≥۶۴۰px) هیچ تغییری ندارند.
+   ============================================================ */
+@media (max-width:640px){
+  [data-slot="dialog-content"],
+  [data-slot="alert-dialog-content"]{
+    top:auto !important;
+    bottom:0 !important;
+    left:0 !important;
+    right:0 !important;
+    transform:none !important;
+    translate:none !important;
+    scale:none !important;
+    width:auto !important;
+    max-width:none !important;
+    max-height:92vh !important;
+    max-height:92dvh !important;
+    height:auto !important;
+    border-radius:16px 16px 0 0 !important;
+    border-bottom:none !important;
+    padding:14px !important;
+    padding-bottom:calc(14px + env(safe-area-inset-bottom,0px)) !important;
+    overflow-y:auto !important;
+    -webkit-overflow-scrolling:touch;
+    box-shadow:0 -12px 48px rgba(0,0,0,.35) !important;
+  }
+  /* ظرف جدول داخل پنجره: بلندی معقول + اسکرول واقعی (رونویسی از max-height خطی) */
+  [data-slot="dialog-content"] div[style*="max-height"],
+  [data-slot="alert-dialog-content"] div[style*="max-height"]{
+    max-height:46vh !important;
+    max-height:46dvh !important;
+    overflow:auto !important;
+  }
+  /* جدول‌های داخل پنجره در موبایل: فشرده و تک‌خطی با اسکرول افقی */
+  [data-slot="dialog-content"] table,
+  [data-slot="alert-dialog-content"] table{
+    font-size:12.5px;
+  }
+  [data-slot="dialog-content"] th,
+  [data-slot="dialog-content"] td,
+  [data-slot="alert-dialog-content"] th,
+  [data-slot="alert-dialog-content"] td{
+    padding:6px 8px !important;
+    white-space:nowrap;
+  }
+  [data-slot="dialog-content"] [data-slot="dialog-close"]{
+    top:8px !important;
+    left:8px !important;
+    right:auto !important;
+  }
+  /* نوار ابزار جدول‌ها (جستجو/ستون‌ها/اکسل/چاپ) در موبایل جمع‌وجورتر */
+  [data-slot="dialog-content"] .no-print{
+    gap:6px;
+  }
+}

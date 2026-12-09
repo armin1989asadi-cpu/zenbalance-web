@@ -2311,6 +2311,11 @@
       if (aiRoot && window.zenBuildAiPanel && !aiRoot.firstElementChild) {
         try { window.zenBuildAiPanel(aiRoot); } catch (e) {}
       }
+      /* کارت «تنظیمات فروش» — حاشیهٔ سود قیمت فروش، جدا از تنظیمات هوش مصنوعی */
+      var salesRoot = document.getElementById("zen-sales-root");
+      if (salesRoot && window.zenBuildSalesPanel && !salesRoot.firstElementChild) {
+        try { window.zenBuildSalesPanel(salesRoot); } catch (e) {}
+      }
       refreshAll();
     });
   });

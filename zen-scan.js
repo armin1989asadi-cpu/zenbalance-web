@@ -1780,14 +1780,15 @@
     modebtns.appendChild(btnLocal); modebtns.appendChild(btnCloud);
     modewrap.appendChild(modebtns);
 
-    /* پیکربندی موتور ابری فقط از «تنظیمات هوش مصنوعی» — اینجا فقط وضعیت نمایش داده می‌شود */
+    /* پیکربندی موتور ابری — انتخاب مدل در زمان اسکن + بروزرسانی فهرست + تست ارتباط */
     var cloudcfg = el("div", "zen-scan-cloudcfg");
     cloudcfg.style.display = state.mode === "cloud" ? "" : "none";
     var ai = aiCfg();
+
     var chip = el("div", "zen-ai-row");
     chip.appendChild(el("span", "zen-ai-status " + (ai.key ? "zen-ai-ok" : "zen-ai-bad"),
       ai.key
-        ? "مدل ابری: " + (ai.model || "gemini-3.5-flash-lite") + " — کلید ثبت شده ✓"
+        ? "کلید API ثبت شده ✓"
         : "کلید API ثبت نشده ✗ — از تنظیمات هوش مصنوعی ثبت کنید"));
     var goAi = el("button", "zen-scan-btn small");
     goAi.type = "button";
@@ -1798,8 +1799,78 @@
     });
     chip.appendChild(goAi);
     cloudcfg.appendChild(chip);
+
+    var mdlF = el("div", "zen-scan-field");
+    mdlF.appendChild(el("label", null, "مدل ابری این اسکن:"));
+    var mdlRow = el("div", "zen-ai-row");
+    var mdlSel = el("select", "zen-scan-in");
+    mdlSel.dir = "ltr";
+    var refBtn = el("button", "zen-scan-btn small");
+    refBtn.type = "button";
+    refBtn.textContent = "🔄";
+    refBtn.title = "بروزرسانی فهرست مدل‌ها از سرور گوگل";
+    var tstBtn = el("button", "zen-scan-btn small");
+    tstBtn.type = "button";
+    tstBtn.textContent = "🔌 تست ارتباط";
+    tstBtn.title = "ارسال پیام آزمایشی واقعی به مدل انتخابی و نمایش زمان ارتباط";
+    mdlRow.appendChild(mdlSel); mdlRow.appendChild(refBtn); mdlRow.appendChild(tstBtn);
+    mdlF.appendChild(mdlRow);
+    var mdlStatus = el("div", "zen-ai-status");
+    mdlF.appendChild(mdlStatus);
+    cloudcfg.appendChild(mdlF);
+
+    function fillModels(cache) {
+      mdlSel.innerHTML = "";
+      (cache.list || []).forEach(function (m) {
+        var o = el("option", null, m);
+        o.value = m;
+        mdlSel.appendChild(o);
+      });
+      var cur = aiCfg().model;
+      if (cache.list.indexOf(cur) < 0) cur = cache.list[0] || "";
+      mdlSel.value = cur;
+      if (cur) aiSaveModel(cur);
+      mdlStatus.className = "zen-ai-status";
+      mdlStatus.textContent = cache.fallback
+        ? "فهرست پیش‌فرض — با دکمهٔ 🔄 مدل‌های موجود در حساب شما از سرور گرفته می‌شود"
+        : ((cache.list || []).length + " مدل آماده — آخرین بروزرسانی: " + fmtTime(cache.ts));
+    }
+    fillModels(aiModelsCache());
+    mdlSel.addEventListener("change", function () { aiSaveModel(mdlSel.value); });
+    refBtn.addEventListener("click", function () {
+      var key = aiCfg().key;
+      if (!key) { toast("ابتدا کلید API را در تنظیمات هوش مصنوعی وارد کنید", true); return; }
+      refBtn.disabled = true; refBtn.textContent = "…";
+      mdlStatus.className = "zen-ai-status";
+      mdlStatus.textContent = "در حال دریافت فهرست مدل‌ها از سرور…";
+      fetchGeminiModels(key).then(function (cache) {
+        fillModels(cache);
+        toast(cache.list.length + " مدل دریافت شد");
+      }).catch(function (e) {
+        mdlStatus.className = "zen-ai-status zen-ai-bad";
+        mdlStatus.textContent = "✗ " + (e.message || String(e));
+      }).then(function () { refBtn.disabled = false; refBtn.textContent = "🔄"; });
+    });
+    tstBtn.addEventListener("click", function () {
+      var key = aiCfg().key, model = mdlSel.value;
+      if (!key) { toast("ابتدا کلید API را وارد کنید", true); return; }
+      if (!model) { toast("مدلی انتخاب نشده است", true); return; }
+      tstBtn.disabled = true;
+      mdlStatus.className = "zen-ai-status";
+      mdlStatus.textContent = "در حال تست ارتباط با " + model + " …";
+      var t0 = (window.performance && performance.now()) || Date.now();
+      geminiTest(key, model).then(function (res) {
+        mdlStatus.className = "zen-ai-status zen-ai-ok";
+        mdlStatus.textContent = "✓ ارتباط موفق با " + model + " — زمان: " + (res.ms / 1000).toFixed(1) + " ثانیه";
+      }).catch(function (e) {
+        var sec = (((window.performance && performance.now()) || Date.now()) - t0) / 1000;
+        mdlStatus.className = "zen-ai-status zen-ai-bad";
+        mdlStatus.textContent = "✗ ارتباط ناموفق (پس از " + sec.toFixed(1) + " ثانیه): " + (e.message || String(e));
+      }).then(function () { tstBtn.disabled = false; });
+    });
+
     var cloudhint = el("div", "zen-scan-hint",
-      "کلید، انتخاب مدل و تست ارتباط در «تنظیمات هوش مصنوعی» (صفحهٔ تنظیمات برنامه) انجام می‌شود؛ این پنجره فقط از همان تنظیمات پیروی می‌کند.");
+      "مدل را همین‌جا برای این اسکن انتخاب کنید؛ فهرست با 🔄 از سرور گوگل بروزرسانی می‌شود و «تست ارتباط» پیش از اسکن، سلامت مدل و سهمیه را با زمان‌سنجی واقعی نشان می‌دهد.");
     cloudcfg.appendChild(cloudhint);
     modewrap.appendChild(cloudcfg);
     b.appendChild(modewrap);
@@ -2062,7 +2133,7 @@
               if (!total && qty && price) total = qty * price;
               if (!price && qty && total && total % qty === 0) price = Math.round(total / qty);
               if (!qty && price && total && price > 0) { var q2 = total / price; if (Math.abs(q2 - Math.round(q2)) < 0.01) qty = Math.round(q2); }
-              allRows.push({ name: name, qty: qty, price: price, total: total, ok: true, y: allRows.length });
+              allRows.push({ name: name, qty: qty, price: price, total: total, ok: true, cloud: true, y: allRows.length });
             });
             if (data && data.invoice_total) state.invoiceTotal = data.invoice_total;
           }).catch(function (e) {
@@ -2097,7 +2168,7 @@
      کلید API، انتخاب مدل از فهرستِ قابل بروزرسانی (فقط مدل‌های متنی
      نسل ۳+ با سهمیهٔ رایگان)، دکمهٔ تست ارتباط با زمان‌سنجی واقعی
      ============================================================ */
-  var AI_FALLBACK_MODELS = ["gemini-3.5-flash-lite"];
+  var AI_FALLBACK_MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"];
   function aiCfg() {
     var c = jget("zen_scan_cloud", null) || {};
     return { key: String(c.key || "").trim(), model: String(c.model || "").trim() };
@@ -2117,43 +2188,89 @@
     if (v && Array.isArray(v.list) && v.list.length) return v;
     return { list: AI_FALLBACK_MODELS.slice(), ts: 0, fallback: true };
   }
-  /* فقط مدل‌های متنیِ نسل ۳ به بالا با سهمیهٔ رایگان (خانوادهٔ flash/flash-lite) */
-  function filterGeminiModels(list) {
+  /* واکشی مدل‌های متنیِ قابل استفاده از ListModels — با چند مرحلهٔ فیلتر تا
+     فهرست هیچ‌وقت خالی نماند:
+       ۱) نسل ۳ به بالا + خانوادهٔ Flash/Flash-Lite (سهمیهٔ رایگان) — خواستهٔ اصلی
+       ۲) اگر خالی بود: هر مدل متنیِ نسل ۳ به بالا
+       ۳) اگر خالی بود: هر مدل متنیِ خانوادهٔ Flash (هر نسل)
+       ۴) اگر خالی بود: هر مدل متنیِ دیگر
+     مدل‌های غیرمتنی (tts/image/live/transcribe/embedding و…) همیشه حذف می‌شوند. */
+  function geminiGen(name) {
+    var mv = /^gemini-(\d+(?:\.\d+)?)/.exec(name);
+    if (mv) return parseFloat(mv[1]);
+    if (/^gemini-.*latest/.test(name)) return 97;   /* نام مستعار همیشه آخرین نسخه */
+    return -1;
+  }
+  var GEMINI_NON_TEXT = /tts|image|video|audio|live|omni|transcribe|embedding|aqa|veo|imagen|banana|robotics|computer|learnlm|nano|vision|exp/i;
+  function geminiTextFilter(list, minGen, needFlash) {
     var seen = {}, out = [];
     (list || []).forEach(function (m) {
       var name = String((m && m.name) || "").replace(/^models\//, "");
-      var methods = (m && m.supportedGenerationMethods) || [];
-      if (methods.indexOf("generateContent") < 0) return;
-      var mv = /^gemini-(\d+)/.exec(name);
-      if (!mv || Number(mv[1]) < 3) return;          /* نسل ۳ به بالا */
-      if (/pro/i.test(name)) return;                 /* pro = بدون سهمیهٔ رایگان */
-      if (!/flash/i.test(name)) return;              /* flash/flash-lite = سهمیهٔ رایگان */
-      if (/preview|exp|thinking|image|audio|video|tts|embedding|aqa|learnlm|robotics|computer|live|native|nano/i.test(name)) return;
+      var methods = (m && (m.supportedGenerationMethods || m.supportedActions || m.supportedMethods)) || null;
+      if (methods && methods.indexOf && methods.indexOf("generateContent") < 0) return;
+      if (!methods && !/^gemini-/.test(name)) return;           /* فقط خانوادهٔ gemini */
+      var gen = geminiGen(name);
+      if (minGen > 0 && gen < minGen) return;                    /* نسل کمتر از حد مجاز */
+      if (needFlash && !/flash/i.test(name)) return;             /* pro/پرچم‌دار = بدون سهمیهٔ رایگان */
+      if (GEMINI_NON_TEXT.test(name)) return;                    /* مدل غیرمتنی */
+      /* حذف نسخه‌های شماره‌دار تکراری (…-001) وقتی نام پایه موجود است */
+      var base = name.replace(/-\d{3}$/, "");
+      if (base !== name && seen[base] !== undefined) return;
       if (seen[name]) return;
-      seen[name] = 1;
+      seen[name] = 1; seen[base] = 1;
       out.push(name);
     });
-    out.sort();
+    out.sort(function (a, b) {
+      var ga = geminiGen(a), gb = geminiGen(b);
+      if (ga !== gb) return gb - ga;                              /* نسل جدیدتر اول */
+      var la = /lite/.test(a) ? 1 : 0, lb = /lite/.test(b) ? 1 : 0;
+      if (la !== lb) return la - lb;                              /* flash کامل قبل از lite */
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
     return out;
   }
+  function filterGeminiModels(list) {
+    var t = geminiTextFilter(list, 3, true);
+    if (!t.length) t = geminiTextFilter(list, 3, false);
+    if (!t.length) t = geminiTextFilter(list, 0, true);
+    if (!t.length) t = geminiTextFilter(list, 0, false);
+    return t;
+  }
   function fetchGeminiModels(key) {
-    return fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", {
-      headers: { "x-goog-api-key": key }
-    }).then(function (r) {
-      return r.json().catch(function () { return {}; }).then(function (j) {
-        if (!r.ok) {
-          var code = r.status, msg = j && j.error && j.error.message ? String(j.error.message) : "HTTP " + code;
-          if (/api key not valid|api key invalid|api_key_invalid/i.test(msg) || code === 403 || code === 401)
-            throw new Error("کلید API نامعتبر است — کلید رایگان را از aistudio.google.com/app/apikey بررسی کنید");
-          if (code === 429) throw new Error("سهمیهٔ درخواست تمام شده — کمی بعد دوباره تلاش کنید");
-          throw new Error(msg.slice(0, 200));
-        }
-        var models = filterGeminiModels(j.models || []);
-        if (!models.length) throw new Error("هیچ مدل متنیِ رایگانِ نسل ۳+ در حساب شما یافت نشد");
-        var cache = { list: models, ts: Date.now(), fallback: false };
-        jset("zen_ai_models", cache);
-        return cache;
+    /* لیست کامل با صفحه‌بندی (pageToken) — با ?key= در URL تا درخواست GET
+       ساده بماند و preflight CORS اضافه نداشته باشد */
+    function page(token) {
+      var url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200" +
+        (token ? "&pageToken=" + encodeURIComponent(token) : "") +
+        "&key=" + encodeURIComponent(key);
+      return fetch(url).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          if (!r.ok) {
+            var code = r.status, msg = j && j.error && j.error.message ? String(j.error.message) : "HTTP " + code;
+            if (/api key not valid|api key invalid|api_key_invalid/i.test(msg) || code === 403 || code === 401)
+              throw new Error("کلید API نامعتبر است — کلید رایگان را از aistudio.google.com/app/apikey بررسی کنید");
+            if (code === 429) throw new Error("سهمیهٔ درخواست تمام شده — کمی بعد دوباره تلاش کنید");
+            throw new Error(msg.slice(0, 200));
+          }
+          return j;
+        });
       });
+    }
+    var acc = [], tok = null, pages = 0;
+    function loop() {
+      return page(tok).then(function (j) {
+        acc = acc.concat(j.models || []);
+        tok = j.nextPageToken || null;
+        pages++;
+        if (tok && pages < 6) return loop();
+      });
+    }
+    return loop().then(function () {
+      var models = filterGeminiModels(acc);
+      if (!models.length) throw new Error("هیچ مدل متنیِ قابل استفاده در حساب شما یافت نشد — لیست را دستی بررسی کنید");
+      var cache = { list: models, ts: Date.now(), fallback: false };
+      jset("zen_ai_models", cache);
+      return cache;
     });
   }
   function geminiTest(key, model) {
@@ -2165,7 +2282,9 @@
       headers: { "Content-Type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify({
         contents: [{ parts: [{ text: "سلام" }] }],
-        generationConfig: { temperature: 0, maxOutputTokens: 16 }
+        /* سقف توکن‌ها بالا گرفته شده تا مدل‌های دارای تفکر (thinking) فرصتِ
+           پاسخ پیدا کنند و تست به‌اشتباه «بی‌پاسخ» تشخیص داده نشود */
+        generationConfig: { temperature: 0, maxOutputTokens: 1024 }
       }),
       signal: ctrl ? ctrl.signal : undefined
     }).then(function (r) {
@@ -2330,9 +2449,29 @@
       }).then(function () { testBtn.disabled = false; });
     });
 
-    /* حاشیهٔ سود پیش‌فرض قیمت فروش در ثبت اسکن */
+    /* حاشیهٔ سود قیمت فروش دیگر اینجا نیست — به کارت «تنظیمات فروش» در
+       صفحهٔ تنظیمات منتقل شده (buildSalesPanel). این کارت فقط تنظیمات AI دارد. */
+
+    root.appendChild(card);
+    refreshKeyBadge();
+    keyIn.value = aiCfg().key;
+    refreshKeyBadge();
+    return card;
+  }
+
+  /* ============================================================
+     کارت «تنظیمات فروش» در صفحهٔ تنظیمات — جدا از تنظیمات هوش مصنوعی.
+     شامل درصد حاشیهٔ سود پیش‌فرض قیمت فروش هنگام ثبت اقلام اسکن‌شده در انبار.
+     ============================================================ */
+  function buildSalesPanel(root) {
+    root.innerHTML = "";
+    var card = el("div", "zen-ai-card");
+    var head = el("div", "zen-ai-row");
+    head.appendChild(el("div", "zen-ai-title", "تنظیمات فروش"));
+    card.appendChild(head);
+
     var mF = el("div", "zen-scan-field");
-    mF.appendChild(el("label", null, "حاشیهٔ سود پیش‌فرض قیمت فروش در اسکن (٪):"));
+    mF.appendChild(el("label", null, "درصد حاشیهٔ سود پیش‌فرض قیمت فروش (٪):"));
     var mRow = el("div", "zen-ai-row");
     var mIn = el("input", "zen-scan-in");
     mIn.type = "number";
@@ -2342,19 +2481,16 @@
     mRow.appendChild(mIn);
     mF.appendChild(mRow);
     mF.appendChild(el("div", "zen-ai-note",
-      "هنگام ثبت اقلام اسکن‌شده در انبار، قیمت فروش کالای جدید به‌صورت خودکار = قیمت خرید × (۱ + این درصد) ثبت می‌شود و قبل از ثبت در جدول بازبینی قابل تغییر است."));
+      "هنگام ثبت اقلام اسکن‌شدهٔ فاکتور خرید در انبار، قیمت فروش کالای جدید به‌صورت خودکار = قیمت خرید × (۱ + این درصد) ثبت می‌شود؛ پیش از ثبت، در جدول بازبینی اسکن هم برای هر ردیف قابل تغییر است. این تنظیم مربوط به هوش مصنوعی نیست و در همین بخش انجام می‌شود."));
     mIn.addEventListener("change", function () {
       var v = parseFloat(mIn.value);
       if (!isFinite(v) || v < 0) v = 25;
       jset("zen_scan_margin", v);
-      toast("حاشیهٔ سود ذخیره شد: " + v + "٪");
+      toast("حاشیهٔ سود فروش ذخیره شد: " + v + "٪");
     });
     card.appendChild(mF);
 
     root.appendChild(card);
-    refreshKeyBadge();
-    keyIn.value = aiCfg().key;
-    refreshKeyBadge();
     return card;
   }
 
@@ -2403,7 +2539,9 @@
 
   function buildRow(r) {
     return {
-      name: cleanOcrName(r.name),
+      /* نام ردیف ابری از موتور مدل می‌آید و تمیز است — فقط نویسه‌های عربی/ارقام
+         نرمال می‌شوند؛ پاکسازی تهاجمی OCR (حذف سایز ۳۸/xl و…) فقط برای ردیف محلی */
+      name: r.cloud ? normText(r.name) : cleanOcrName(r.name),
       qty: r.qty,
       price: r.price,
       total: r.qty * r.price,
@@ -2892,6 +3030,7 @@
   window.zenCloseScanner = closeScanner;
   window.zenOpenAiSettings = openAiSheet;
   window.zenBuildAiPanel = buildAiPanel;
+  window.zenBuildSalesPanel = buildSalesPanel;
   /* ابزار تست/اشکال‌زدایی */
   window.zenScanDebug = {
     parseInvoiceText: parseInvoiceText,
