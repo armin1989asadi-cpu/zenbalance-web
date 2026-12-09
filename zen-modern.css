@@ -485,6 +485,19 @@ html.zen-modern #zen-fab{display:flex}
 }
 body.zen-fab-dragging, body.zen-fab-dragging *{cursor:grabbing !important}
 
+/* رفع قفل‌شدن دکمه شناور هنگام باز بودن پنجره‌های برنامه (Radix/react-remove-scroll
+   روی body کلاس block-interactivity می‌گذارد و pointer-events همه فرزندان none می‌شود؛
+   با مقدار مستقیم روی خود المان‌های zen، قفل بی‌اثر می‌شود) */
+#zen-fab,
+.zen-ui-sheet-overlay,
+.zen-fab-pop-ov,
+.zen-scan-overlay,
+.zen-ai-ov,
+.zen-scan-toast{
+  pointer-events:auto !important;
+}
+#zen-fab *{pointer-events:none !important} /* فقط خود دکمه لمس می‌شود؛ فرزندان مزاحم نیستند */
+
 /* نشان ثابت هدر — دایره کوچک با لوگوی واقعی اپ */
 html.zen-modern .zen-app-badge{
   border-radius:50%!important;
@@ -1095,3 +1108,31 @@ body.zen-colresizing *{cursor:col-resize!important;}
 .zen-scan-cloudcfg label { font-size: 12px; opacity: .75; }
 .zen-scan-cloudcfg input { background: rgba(15,23,42,.35); border: 1px solid rgba(148,163,184,.3); border-radius: 10px; padding: 8px 10px; color: inherit; font: inherit; font-size: 13px; }
 .zen-scan-cloudcfg input:focus { outline: none; border-color: #3b82f6; }
+
+/* ===== تنظیمات هوش مصنوعی (کارت در صفحهٔ تنظیمات + شیت مستقل) ===== */
+.zen-ai-ov{
+  position:fixed;inset:0;background:rgba(8,12,24,.55);z-index:120000;
+  display:flex;align-items:center;justify-content:center;padding:14px;
+}
+.zen-ai-sheet{
+  background:#fff;color:#111827;border-radius:16px;max-width:560px;width:100%;
+  max-height:86vh;overflow-y:auto;padding:14px 16px;box-shadow:0 18px 60px rgba(0,0,0,.35);
+}
+.zen-ai-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
+.zen-ai-title{font-weight:800;font-size:14.5px}
+.zen-ai-body{display:block}
+.zen-ai-card{display:flex;flex-direction:column;gap:14px}
+.zen-ai-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.zen-ai-row>label{flex:1;min-width:200px}
+.zen-ai-status{font-size:12px;color:#5d6b7e;line-height:1.8}
+.zen-ai-status.zen-ai-ok{color:#0a7d33;font-weight:700}
+.zen-ai-status.zen-ai-bad{color:#b3261e;font-weight:700}
+.zen-ai-note{font-size:11px;color:#6b7890;line-height:1.9}
+.zen-ai-card .zen-scan-field{gap:6px}
+.zen-ai-card .zen-scan-field label{font-size:12px;color:#374151}
+.zen-ai-card .zen-scan-in{max-width:100%}
+.zen-ai-card select.zen-scan-in{flex:1;min-width:220px;width:auto}
+.zen-ai-card input.zen-scan-in{flex:1;min-width:220px;width:auto}
+/* گروه/زیرگروه در جدول بازبینی اسکن */
+.zen-scan-gs{display:flex;flex-direction:column;gap:4px;min-width:120px}
+.zen-scan-in.gs{width:100%;padding:6px 8px;font-size:11.5px;border-radius:8px}

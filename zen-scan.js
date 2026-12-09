@@ -300,7 +300,15 @@
     var toks = t.split(" ").filter(Boolean);
     if (toks.length > 1) {
       var hasFa = toks.some(function (w) { return /[\u0600-\u06FF]/.test(w); });
-      if (hasFa) toks = toks.filter(function (w) { return !/^[^\u0600-\u06FF]*[A-Za-z]{1,4}[^\u0600-\u06FF]*$/.test(w); });
+      if (hasFa) toks = toks.filter(function (w) {
+        /* لقمهٔ لاتین کوتاه زائد (leo/Foo) و توکن‌های رقم/علامهٔ ستون کد و ردیف */
+        if (/^[^\u0600-\u06FF]*[A-Za-z]{1,4}[^\u0600-\u06FF]*$/.test(w)) return false;
+        var fa1 = (w.match(/[\u0600-\u06FF]/g) || []).length;
+        if (fa1 === 0 && /[0-9\u06F0-\u06F9$%+×=;:،,.\-()\[\]|√]/.test(w)) return false;
+        /* سرریز ستون «وضعیت بازبینی» به نام کالا */
+        if (/^با?ز\s*بي|^با?ز\s*بی/.test(w)) return false;
+        return true;
+      });
     }
     /* توکن‌های عددی زباله هرگز در نام کالا نمی‌آیند («۳۰۴۱ ۲ ۱ ۰ ۷۳۰،۰»)؛
        توکن‌های تک‌حرفی هم («ا» جداافتادهٔ رديف) */
@@ -410,11 +418,33 @@
     r._pvals = P.order.map(function (k) { return P.map[k]; });
     r._tvals = T.order.map(function (k) { return T.map[k]; });
     var best = solveRowNumbers(r.qty, P, T, medLen);
+    var bestQty = r.qty, bestQOps = 0;
+    /* #15: جای‌جایی رقم‌های تعداد (۸۱↔۱۸، ۲۴۱↔۲۱۴) — فقط وقتی حل «دقیق»
+       price×qty=total حاصل شود پذیرفته می‌شود؛ در غیر این صورت تعداد خام می‌ماند */
+    var qs = (r.qty != null && isFinite(r.qty) && r.qty > 0 && Math.abs(r.qty - Math.round(r.qty)) < 0.01)
+      ? String(Math.round(r.qty)) : null;
+    var qVariants = [];
+    if (qs && qs.length === 2) {
+      var sw = qs[1] + qs[0];
+      if (sw !== qs) qVariants.push(parseInt(sw, 10));
+    } else if (qs && qs.length === 3) {
+      [qs[1] + qs[0] + qs[2], qs[0] + qs[2] + qs[1]].forEach(function (s) {
+        if (s !== qs) qVariants.push(parseInt(s, 10));
+      });
+    }
+    if (!best || !best.ok) {
+      qVariants.forEach(function (qv) {
+        if (!(qv > 0)) return;
+        var b = solveRowNumbers(qv, P, T, medLen);
+        if (b && b.ok && (!best || !best.ok || cmpScore(b.score, best.score) < 0)) { best = b; bestQty = qv; bestQOps = 1; }
+      });
+    }
     if (best) {
       if (best.price > 0) r.price = best.price;
       if (best.total > 0) r.total = best.total;
       if (best.qOps === 1 && best.qtyUsed > 0) r.qty = best.qtyUsed; /* ۸۱→۱۸ */
       r.ok = !!best.ok;
+      if (bestQOps === 1 && bestQty > 0) r.qty = bestQty;
     } else if (r.pd && /^\d+$/.test(r.pd)) {
       /* جفت سازگار نشد — بازگرداندن همان مقدار خام خوانده‌شده و علامت بازبینی
          (هرگز مقدار جهش‌یافتهٔ «مبلغ÷تعداد» باقی نمی‌ماند) */
@@ -959,7 +989,40 @@
     return lines;
   }
 
+  /* #15 — مدل det گاهی «کل خط» را یک جعبه می‌دهد و متن rec چند کلمه دارد.
+     چنین جعبه‌ای به کلمه‌های منطقی شکسته می‌شود؛ عرض هر کلمه به نسبت طول
+     نویسه‌ها از عرض جعبه تخصیص می‌یابد (ترتیب منطقی rec = چپ → راست،
+     تجربه‌شده روی فاکتور واقعی). boxX و tokIdx کلیدهای ترتیب‌سازی‌اند. */
+  function splitWordBoxes(words) {
+    var out = [];
+    (words || []).forEach(function (w) {
+      /* متن «منطقی» (بازچینش‌شده) مبنای شکستن است — text خامِ مدل دیداری و
+         وارونه است؛ logical هر واژه را درست می‌کند */
+      var txt = String(w.logical || w.text || "");
+      var parts = txt.split(" ").filter(Boolean);
+      if (parts.length <= 1) { out.push(w); return; }
+      var bw = (w.x1 - w.x0) || 1;
+      var totalLen = parts.reduce(function (a, p) { return a + p.length; }, 0) || 1;
+      var off = 0;
+      parts.forEach(function (p, pi) {
+        var lx = w.x0 + (off / totalLen) * bw;
+        off += p.length + 1; /* +۱ برای فاصلهٔ بین کلمه‌ها */
+        var rx = w.x0 + (Math.min(off, totalLen) / totalLen) * bw;
+        out.push({
+          text: p, logical: p,
+          x0: lx, x1: Math.max(rx, lx + 1),
+          y0: w.y0, y1: w.y1,
+          conf: w.conf,
+          boxX: w.x0, tokIdx: pi
+        });
+      });
+    });
+    return out;
+  }
+
   function parseWordsToRows(words, imgW) {
+    words = splitWordBoxes(words || []);
+    try { window.__zenWords = words; } catch (e) {}
     imgW = imgW || 1700;
 
     /* det مدل گاهی «کل خط» را یک جعبه می‌دهد و خروجی rec آن چند کلمه با
@@ -1102,8 +1165,19 @@
 
     /* شناسایی بهترین سه‌گانهٔ (تعداد، فی، مبلغ) — فقط اگر حداقل ۲ ردیف سازگار باشد */
     var eq = function (a, b) { return Math.abs(a - b) <= Math.max(2, Math.abs(b) * 0.02); };
+    /* مرکز ستون نام کالا — میانهٔ x واژه‌های با دست‌کم ۲ حرف فارسی.
+       ستون تعداد در چیدمان RTL حتماً «چپِ» نام است؛ اعداد داخل نام
+       (مثل سایز ۳۸) با این قید از کاندید تعداد کنار می‌روند (#15) */
+    var faCxs = words.filter(function (w) {
+      var s = String(w.text || "");
+      if (numericTok(s)) return false;
+      return (s.match(/[\u0600-\u06FF]/g) || []).length >= 2;
+    }).map(function (w) { return (w.x0 + w.x1) / 2; })
+      .sort(function (a, b) { return a - b; });
+    var nameCx = faCxs.length ? faCxs[Math.floor(faCxs.length / 2)] : null;
     var best = null;
-    var smallClusters = workClusters.filter(allSmallInt);
+    var smallClusters = workClusters.filter(allSmallInt)
+      .filter(function (c) { return nameCx == null || c.cx < nameCx; });
     smallClusters.forEach(function (qc) {
       /* ستون تعداد باید چپِ ستون نام باشد */
       if (nameCx != null && qc.cx > nameCx) return;
@@ -1240,6 +1314,8 @@
         var name = a.nameToks.map(function (tk) { return (tk.txt || "").trim(); }).filter(Boolean).join(" ")
           .replace(/[\u0640]+/g, " ").replace(/\s+/g, " ").trim();
         if (!name || name.length < 2) return;
+        /* خطوط متادیتا (جمع کل فاکتور، شماره، تاریخ و...) ردیف نیستند */
+        if (isMetaLine(name)) return;
         if (!hasDigit(normalizeDigits(name)) && name.replace(/[^A-Za-z\u0600-\u06FF]/g, "").length < 2) return;
         /* نام بدون هیچ حرف فارسی فقط اگر لاتینِ معنادار (۳+ حرف بدون رقم) باشد */
         if (!/[\u0600-\u06FF]/.test(name) && (name.replace(/[^A-Za-z]/g, "").length < 3 || hasDigit(name))) return;
@@ -1390,10 +1466,9 @@
       if (bv != null && bd <= Math.max(5000, sumTotals * 0.12)) invoiceTotal = bv;
     }
 
-    /* تعداد کل اقلام فاکتور (مثل ۱۳۵) — و هم‌ترازی جمع تعداد ردیف‌ها با آن.
-       توکن‌های تعداد که خط کادر به رقم چسبیده (طول رقم > میانهٔ ستون) با
-       کوتاه‌سازی به مقدار میانه آزمایش می‌شوند؛ فقط اگر جمع را به عدد
-       اعلام‌شدهٔ فاکتور نزدیک کند، پذیرفته می‌شود. */
+    /* تعداد کل اقلام فاکتور (مثل ۱۳۵) — فقط برای نمایش/مقایسه.
+       کوتاه‌سازی تعداد ردیف‌ها با این عدد ممنوع است — ارقام درست را خراب می‌کرد (#15).
+       اختلاف با جمع تعداد در enrichRows فقط با جای‌جایی رقمیِ اثبات‌شده حل می‌شود. */
     var itemCount = null;
     var icCands = [];
     lines.forEach(function (L) {
@@ -1441,13 +1516,18 @@
         if (bestGap <= Math.max(12, bestIc * 0.25)) itemCount = bestIc;
       }
       });
+      /* فقط وقتی جمع فعلی با عدد اعلام‌شده سازگار است معتبر شمرده می‌شود */
+      if (bestIc != null && bestGap <= Math.max(12, bestIc * 0.25)) itemCount = bestIc;
     }
 
-    return { rows: rows, invoiceTotal: invoiceTotal, itemCount: itemCount, sumTotals: sumTotals,
+    var __dbg = { rows: rows, invoiceTotal: invoiceTotal, itemCount: itemCount, sumTotals: sumTotals,
       debug: { qtyC: qtyC ? { cx: qtyC.cx, vals: qtyC.vals } : null,
         priceC: priceC ? { cx: priceC.cx, vals: priceC.vals } : null,
         totalC: totalC ? { cx: totalC.cx, vals: totalC.vals } : null,
-        clusters: clusters.map(function (c) { return { cx: Math.round(c.cx), n: c.n, vals: c.vals.map(function (v) { return Math.round(v); }) }; }) } };
+        clusters: clusters.map(function (c) { return { cx: Math.round(c.cx), n: c.n, vals: c.vals.map(function (v) { return Math.round(v); }) }; }),
+        nameCx: nameCx } };
+    try { window.__zenParseDbg = __dbg; } catch (e) {}
+    return __dbg;
   }
 
 
@@ -1700,36 +1780,33 @@
     modebtns.appendChild(btnLocal); modebtns.appendChild(btnCloud);
     modewrap.appendChild(modebtns);
 
+    /* پیکربندی موتور ابری فقط از «تنظیمات هوش مصنوعی» — اینجا فقط وضعیت نمایش داده می‌شود */
     var cloudcfg = el("div", "zen-scan-cloudcfg");
     cloudcfg.style.display = state.mode === "cloud" ? "" : "none";
-    var cfg = jget("zen_scan_cloud", null) || {};
-    var keyW = el("div", "zen-scan-field");
-    keyW.appendChild(el("label", null, "کلید API گوگل (AI Studio):"));
-    var keyIn = el("input");
-    keyIn.type = "password";
-    keyIn.placeholder = "AIza… — کلید رایگان از aistudio.google.com/app/apikey";
-    keyIn.value = cfg.key || "";
-    keyW.appendChild(keyIn);
-    cloudcfg.appendChild(keyW);
-    var mdlW = el("div", "zen-scan-field");
-    mdlW.appendChild(el("label", null, "نام مدل:"));
-    var mdlIn = el("input");
-    mdlIn.type = "text";
-    mdlIn.placeholder = "gemini-3.5-flash-lite";
-    mdlIn.value = cfg.model || "";
-    mdlW.appendChild(mdlIn);
-    cloudcfg.appendChild(mdlW);
-    var cloudhint = el("div", "zen-scan-hint", "موتور ابری تصویر را به سرور گوگل می‌فرستد و خروجی بسیار دقیق‌تری می‌دهد؛ به اینترنت و کلید رایگان AI Studio نیاز دارد و کاملاً از موتور محلی جداست.");
+    var ai = aiCfg();
+    var chip = el("div", "zen-ai-row");
+    chip.appendChild(el("span", "zen-ai-status " + (ai.key ? "zen-ai-ok" : "zen-ai-bad"),
+      ai.key
+        ? "مدل ابری: " + (ai.model || "gemini-3.5-flash-lite") + " — کلید ثبت شده ✓"
+        : "کلید API ثبت نشده ✗ — از تنظیمات هوش مصنوعی ثبت کنید"));
+    var goAi = el("button", "zen-scan-btn small");
+    goAi.type = "button";
+    goAi.textContent = "⚙ تنظیمات هوش مصنوعی";
+    goAi.addEventListener("click", function () {
+      if (window.zenOpenAiSettings) window.zenOpenAiSettings();
+      else if (window.zenGoSettings) { closeScanner(); window.zenGoSettings(); }
+    });
+    chip.appendChild(goAi);
+    cloudcfg.appendChild(chip);
+    var cloudhint = el("div", "zen-scan-hint",
+      "کلید، انتخاب مدل و تست ارتباط در «تنظیمات هوش مصنوعی» (صفحهٔ تنظیمات برنامه) انجام می‌شود؛ این پنجره فقط از همان تنظیمات پیروی می‌کند.");
     cloudcfg.appendChild(cloudhint);
     modewrap.appendChild(cloudcfg);
     b.appendChild(modewrap);
 
     function persistMode() {
       jset("zen_scan_mode", state.mode);
-      jset("zen_scan_cloud", { key: keyIn.value.trim(), model: mdlIn.value.trim() });
     }
-    keyIn.addEventListener("change", persistMode);
-    mdlIn.addEventListener("change", persistMode);
     btnLocal.addEventListener("click", function () {
       state.mode = "local"; persistMode(); renderPicker();
     });
@@ -1743,6 +1820,9 @@
     start.disabled = !state.images.length;
     start.addEventListener("click", function () { runScan().catch(function (e) { setProgress(null); toast(e.message || String(e), true); }); });
     b.appendChild(start);
+    b.appendChild(el("div", "zen-scan-hint", state.images.length
+      ? ("تصاویر آماده: " + state.images.length)
+      : "ابتدا تصویر فاکتور را با دوربین یا از حافظه اضافه کنید تا دکمهٔ شروع فعال شود."));
   }
 
   var fileInput = null, camInput = null;
@@ -1954,8 +2034,8 @@
     var cfg = jget("zen_scan_cloud", null) || {};
     var key = String(cfg.key || "").trim();
     if (!key) {
-      toast("کلید API موتور ابری را در تنظیمات همین پنجره وارد کنید", true);
-      renderPicker();
+      toast("ابتدا کلید API را در «تنظیمات هوش مصنوعی» وارد کنید", true);
+      if (window.zenOpenAiSettings) window.zenOpenAiSettings();
       return Promise.resolve();
     }
     var model = String(cfg.model || "").trim() || "gemini-3.5-flash-lite";
@@ -2012,16 +2092,307 @@
     });
   }
 
+  /* ============================================================
+     تنظیمات هوش مصنوعی (اسکن ابری Gemini) — همه‌چیز در صفحهٔ «تنظیمات»
+     کلید API، انتخاب مدل از فهرستِ قابل بروزرسانی (فقط مدل‌های متنی
+     نسل ۳+ با سهمیهٔ رایگان)، دکمهٔ تست ارتباط با زمان‌سنجی واقعی
+     ============================================================ */
+  var AI_FALLBACK_MODELS = ["gemini-3.5-flash-lite"];
+  function aiCfg() {
+    var c = jget("zen_scan_cloud", null) || {};
+    return { key: String(c.key || "").trim(), model: String(c.model || "").trim() };
+  }
+  function aiSaveKey(key) {
+    var c = jget("zen_scan_cloud", null) || {};
+    c.key = String(key || "").trim();
+    jset("zen_scan_cloud", c);
+  }
+  function aiSaveModel(model) {
+    var c = jget("zen_scan_cloud", null) || {};
+    c.model = String(model || "").trim();
+    jset("zen_scan_cloud", c);
+  }
+  function aiModelsCache() {
+    var v = jget("zen_ai_models", null);
+    if (v && Array.isArray(v.list) && v.list.length) return v;
+    return { list: AI_FALLBACK_MODELS.slice(), ts: 0, fallback: true };
+  }
+  /* فقط مدل‌های متنیِ نسل ۳ به بالا با سهمیهٔ رایگان (خانوادهٔ flash/flash-lite) */
+  function filterGeminiModels(list) {
+    var seen = {}, out = [];
+    (list || []).forEach(function (m) {
+      var name = String((m && m.name) || "").replace(/^models\//, "");
+      var methods = (m && m.supportedGenerationMethods) || [];
+      if (methods.indexOf("generateContent") < 0) return;
+      var mv = /^gemini-(\d+)/.exec(name);
+      if (!mv || Number(mv[1]) < 3) return;          /* نسل ۳ به بالا */
+      if (/pro/i.test(name)) return;                 /* pro = بدون سهمیهٔ رایگان */
+      if (!/flash/i.test(name)) return;              /* flash/flash-lite = سهمیهٔ رایگان */
+      if (/preview|exp|thinking|image|audio|video|tts|embedding|aqa|learnlm|robotics|computer|live|native|nano/i.test(name)) return;
+      if (seen[name]) return;
+      seen[name] = 1;
+      out.push(name);
+    });
+    out.sort();
+    return out;
+  }
+  function fetchGeminiModels(key) {
+    return fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", {
+      headers: { "x-goog-api-key": key }
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) {
+          var code = r.status, msg = j && j.error && j.error.message ? String(j.error.message) : "HTTP " + code;
+          if (/api key not valid|api key invalid|api_key_invalid/i.test(msg) || code === 403 || code === 401)
+            throw new Error("کلید API نامعتبر است — کلید رایگان را از aistudio.google.com/app/apikey بررسی کنید");
+          if (code === 429) throw new Error("سهمیهٔ درخواست تمام شده — کمی بعد دوباره تلاش کنید");
+          throw new Error(msg.slice(0, 200));
+        }
+        var models = filterGeminiModels(j.models || []);
+        if (!models.length) throw new Error("هیچ مدل متنیِ رایگانِ نسل ۳+ در حساب شما یافت نشد");
+        var cache = { list: models, ts: Date.now(), fallback: false };
+        jset("zen_ai_models", cache);
+        return cache;
+      });
+    });
+  }
+  function geminiTest(key, model) {
+    var t0 = (window.performance && performance.now()) || Date.now();
+    var ctrl = window.AbortController ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 25000) : null;
+    return fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: "سلام" }] }],
+        generationConfig: { temperature: 0, maxOutputTokens: 16 }
+      }),
+      signal: ctrl ? ctrl.signal : undefined
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        var ms = Math.round(((window.performance && performance.now()) || Date.now()) - t0);
+        if (timer) clearTimeout(timer);
+        if (!r.ok) {
+          var code = r.status, raw = j && j.error && j.error.message ? String(j.error.message) : ("HTTP " + code);
+          var msg;
+          if (/api key not valid|api key invalid|api_key_invalid/i.test(raw) || code === 403 || code === 401) {
+            msg = "کلید API نامعتبر است — کلید رایگان را از aistudio.google.com/app/apikey بررسی کنید";
+          } else if (code === 429) msg = "سهمیهٔ رایگان به پایان رسیده یا سرور شلوغ است (کد ۴۲۹)";
+          else if (code === 404) msg = "این مدل در حساب شما در دسترس نیست (کد ۴۰۴) — مدل دیگری انتخاب کنید";
+          else if (code === 400) msg = "درخواست نامعتبر است — نام مدل را بررسی کنید (کد ۴۰۰)";
+          else msg = "خطای سرور (کد " + code + ")";
+          throw new Error(msg + " — " + raw.slice(0, 160));
+        }
+        var cand = (j.candidates && j.candidates[0]) || null;
+        var txt = "";
+        if (cand && cand.content && cand.content.parts) txt = cand.content.parts.map(function (p) { return p.text || ""; }).join(" ");
+        return { ms: ms, text: String(txt || "").trim().slice(0, 120) };
+      });
+    }).catch(function (e) {
+      if (timer) clearTimeout(timer);
+      if (e && e.name === "AbortError") throw new Error("پاسخی در ۲۵ ثانیه دریافت نشد — سرور شلوغ است یا اینترنت قطع است");
+      throw e;
+    });
+  }
+
+  function fmtTime(ts) {
+    try {
+      var d = new Date(ts);
+      var hh = String(d.getHours()).padStart(2, "0"), mm = String(d.getMinutes()).padStart(2, "0");
+      return todayJalaliStr() + " — " + hh + ":" + mm;
+    } catch (e) { return ""; }
+  }
+
+  function getMargin() {
+    var v = Number(jget("zen_scan_margin", 25));
+    return (isFinite(v) && v >= 0) ? v : 25;
+  }
+
+  /* ساخت کارت تنظیمات — در صفحهٔ تنظیمات برنامه (#zen-ai-root) و در شیت مستقل */
+  function buildAiPanel(root) {
+    root.innerHTML = "";
+    var card = el("div", "zen-ai-card");
+
+    /* کلید API */
+    var keyF = el("div", "zen-scan-field");
+    var keyHead = el("div", "zen-ai-row");
+    keyHead.appendChild(el("label", null, "کلید API گوگل (Google AI Studio):"));
+    var keyBadge = el("span", "zen-ai-status");
+    keyHead.appendChild(keyBadge);
+    keyF.appendChild(keyHead);
+    var keyRow = el("div", "zen-ai-row");
+    var keyIn = el("input", "zen-scan-in");
+    keyIn.type = "password";
+    keyIn.dir = "ltr";
+    keyIn.autocomplete = "off";
+    keyIn.placeholder = "AIza… — کلید رایگان از aistudio.google.com/app/apikey";
+    var showK = el("button", "zen-scan-btn small");
+    showK.type = "button";
+    showK.textContent = "نمایش";
+    keyRow.appendChild(keyIn); keyRow.appendChild(showK);
+    keyF.appendChild(keyRow);
+    card.appendChild(keyF);
+
+    function refreshKeyBadge() {
+      var has = !!keyIn.value.trim();
+      keyBadge.textContent = has ? "ثبت شده ✓" : "ثبت نشده ✗";
+      keyBadge.className = "zen-ai-status " + (has ? "zen-ai-ok" : "zen-ai-bad");
+    }
+    var keyT = null;
+    keyIn.addEventListener("input", function () {
+      refreshKeyBadge();
+      clearTimeout(keyT);
+      keyT = setTimeout(function () { aiSaveKey(keyIn.value.trim()); toast("کلید ذخیره شد"); }, 500);
+    });
+    showK.addEventListener("click", function () {
+      keyIn.type = keyIn.type === "password" ? "text" : "password";
+      showK.textContent = keyIn.type === "password" ? "نمایش" : "مخفی";
+    });
+
+    /* انتخاب مدل + بروزرسانی فهرست */
+    var mdlF = el("div", "zen-scan-field");
+    mdlF.appendChild(el("label", null, "مدل هوش مصنوعی:"));
+    var mdlRow = el("div", "zen-ai-row");
+    var mdlSel = el("select", "zen-scan-in");
+    mdlSel.dir = "ltr";
+    var refreshBtn = el("button", "zen-scan-btn small");
+    refreshBtn.type = "button";
+    refreshBtn.textContent = "🔄 بروزرسانی لیست مدل‌ها";
+    mdlRow.appendChild(mdlSel); mdlRow.appendChild(refreshBtn);
+    mdlF.appendChild(mdlRow);
+    var mdlStatus = el("div", "zen-ai-status");
+    mdlF.appendChild(mdlStatus);
+    mdlF.appendChild(el("div", "zen-ai-note",
+      "فقط مدل‌های متنیِ نسل ۳ به بالا و دارای سهمیهٔ رایگان (خانوادهٔ Flash و Flash-Lite) در فهرست می‌آیند؛ با دکمهٔ بروزرسانی، مدل‌های جدید به‌صورت خودکار اضافه می‌شوند."));
+    card.appendChild(mdlF);
+
+    function fillModels(cache) {
+      mdlSel.innerHTML = "";
+      cache.list.forEach(function (m) {
+        var o = el("option", null, m);
+        o.value = m;
+        mdlSel.appendChild(o);
+      });
+      var cur = aiCfg().model;
+      if (cache.list.indexOf(cur) < 0) cur = cache.list[0];
+      mdlSel.value = cur;
+      aiSaveModel(mdlSel.value);
+      mdlStatus.textContent = cache.fallback
+        ? "فهرست پیش‌فرض — برای دریافت آخرین مدل‌ها دکمهٔ بروزرسانی را بزنید"
+        : (cache.list.length + " مدل آماده — آخرین بروزرسانی: " + fmtTime(cache.ts));
+    }
+    fillModels(aiModelsCache());
+    mdlSel.addEventListener("change", function () { aiSaveModel(mdlSel.value); toast("مدل ذخیره شد"); });
+    refreshBtn.addEventListener("click", function () {
+      var key = keyIn.value.trim();
+      if (!key) { toast("ابتدا کلید API را وارد کنید", true); keyIn.focus(); return; }
+      refreshBtn.disabled = true;
+      refreshBtn.textContent = "در حال دریافت…";
+      fetchGeminiModels(key).then(function (cache) {
+        fillModels(cache);
+        toast(cache.list.length + " مدل دریافت شد");
+      }).catch(function (e) {
+        toast(e.message || String(e), true);
+      }).then(function () {
+        refreshBtn.disabled = false;
+        refreshBtn.textContent = "🔄 بروزرسانی لیست مدل‌ها";
+      });
+    });
+
+    /* تست ارتباط واقعی با مدل انتخابی */
+    var testF = el("div", "zen-scan-field");
+    testF.appendChild(el("label", null, "تست ارتباط با مدل:"));
+    var testRow = el("div", "zen-ai-row");
+    var testBtn = el("button", "zen-scan-btn small");
+    testBtn.type = "button";
+    testBtn.textContent = "🔌 تست ارتباط";
+    testRow.appendChild(testBtn);
+    testF.appendChild(testRow);
+    var testOut = el("div", "zen-ai-status", "پیش از اسکن، برقراری ارتباط و اعتبار سهمیه را بررسی کنید.");
+    testF.appendChild(testOut);
+    card.appendChild(testF);
+    testBtn.addEventListener("click", function () {
+      var key = keyIn.value.trim(), model = mdlSel.value;
+      if (!key) { toast("ابتدا کلید API را وارد کنید", true); keyIn.focus(); return; }
+      if (!model) { toast("مدلی انتخاب نشده است", true); return; }
+      testBtn.disabled = true;
+      testOut.className = "zen-ai-status";
+      testOut.textContent = "در حال ارسال پیام آزمایشی به " + model + " …";
+      var t0 = (window.performance && performance.now()) || Date.now();
+      geminiTest(key, model).then(function (res) {
+        var sec = (res.ms / 1000).toFixed(1);
+        testOut.className = "zen-ai-status zen-ai-ok";
+        testOut.textContent = "✓ ارتباط موفق — زمان: " + sec + " ثانیه — پاسخ مدل: «" + (res.text || "سلام") + "»";
+      }).catch(function (e) {
+        var sec = (((window.performance && performance.now()) || Date.now()) - t0) / 1000;
+        testOut.className = "zen-ai-status zen-ai-bad";
+        testOut.textContent = "✗ ارتباط ناموفق (پس از " + sec.toFixed(1) + " ثانیه): " + (e.message || String(e));
+      }).then(function () { testBtn.disabled = false; });
+    });
+
+    /* حاشیهٔ سود پیش‌فرض قیمت فروش در ثبت اسکن */
+    var mF = el("div", "zen-scan-field");
+    mF.appendChild(el("label", null, "حاشیهٔ سود پیش‌فرض قیمت فروش در اسکن (٪):"));
+    var mRow = el("div", "zen-ai-row");
+    var mIn = el("input", "zen-scan-in");
+    mIn.type = "number";
+    mIn.dir = "ltr";
+    mIn.min = "0"; mIn.step = "any";
+    mIn.value = String(getMargin());
+    mRow.appendChild(mIn);
+    mF.appendChild(mRow);
+    mF.appendChild(el("div", "zen-ai-note",
+      "هنگام ثبت اقلام اسکن‌شده در انبار، قیمت فروش کالای جدید به‌صورت خودکار = قیمت خرید × (۱ + این درصد) ثبت می‌شود و قبل از ثبت در جدول بازبینی قابل تغییر است."));
+    mIn.addEventListener("change", function () {
+      var v = parseFloat(mIn.value);
+      if (!isFinite(v) || v < 0) v = 25;
+      jset("zen_scan_margin", v);
+      toast("حاشیهٔ سود ذخیره شد: " + v + "٪");
+    });
+    card.appendChild(mF);
+
+    root.appendChild(card);
+    refreshKeyBadge();
+    keyIn.value = aiCfg().key;
+    refreshKeyBadge();
+    return card;
+  }
+
+  /* شیت مستقل تنظیمات هوش مصنوعی — از پنجرهٔ اسکن و منوها قابل باز شدن */
+  function openAiSheet() {
+    var ov = el("div", "zen-ai-ov");
+    var sheet = el("div", "zen-ai-sheet");
+    var head = el("div", "zen-ai-head");
+    head.appendChild(el("div", "zen-ai-title", "⚙ تنظیمات هوش مصنوعی (اسکن ابری)"));
+    var x = el("button", "zen-scan-close");
+    x.type = "button";
+    x.setAttribute("aria-label", "بستن");
+    x.textContent = "✕";
+    x.addEventListener("click", function () { ov.remove(); });
+    head.appendChild(x);
+    sheet.appendChild(head);
+    var bodyEl = el("div", "zen-ai-body");
+    sheet.appendChild(bodyEl);
+    buildAiPanel(bodyEl);
+    ov.appendChild(sheet);
+    ov.addEventListener("click", function (e) { if (e.target === ov) ov.remove(); });
+    document.body.appendChild(ov);
+  }
+
   /* ---------- بارگیری انبار، اشخاص و کالاها ---------- */
   function loadContext() {
     return Promise.all([
       api("GET", "/api/crud/store").catch(function () { return { rows: [] }; }),
       api("GET", "/api/crud/person").catch(function () { return { rows: [] }; }),
-      api("GET", "/api/crud/product").catch(function () { return { rows: [] }; })
+      api("GET", "/api/crud/product").catch(function () { return { rows: [] }; }),
+      api("GET", "/api/crud/productGroup").catch(function () { return { rows: [] }; }),
+      api("GET", "/api/crud/productSub").catch(function () { return { rows: [] }; })
     ]).then(function (res) {
       state.stores = (res[0].rows || []).filter(function (s) { return !s.deleted; });
       state.persons = res[1].rows || [];
       state.products = res[2].rows || [];
+      state.groups = res[3].rows || [];
+      state.subs = res[4].rows || [];
       state.meta = state.meta || {
         date: todayJalaliStr(),
         storeId: (state.stores.find(function (s) { return s.isDefault; }) || state.stores[0] || {}).id || "",
@@ -2040,7 +2411,11 @@
       matchId: "",
       matchKind: "",   /* exact | fuzzy | new */
       candidates: [],
-      include: true
+      include: true,
+      sell: null,        /* قیمت فروش — پیش‌فرض از حاشیهٔ سود، قبل از ثبت قابل تغییر */
+      sellTouched: false,
+      groupName: "",
+      subName: ""
     };
   }
 
@@ -2113,6 +2488,21 @@
     });
     personSel.addEventListener("change", function () { state.meta.personId = personSel.value; });
     field("تأمین‌کننده (اختیاری)", personSel);
+
+    /* حاشیهٔ سود پیش‌فرض قیمت فروش — تغییرش، قیمت فروش ردیف‌های دست‌نخورده را هم به‌روز می‌کند */
+    var marginIn = el("input", "zen-scan-in");
+    marginIn.type = "number";
+    marginIn.dir = "ltr";
+    marginIn.min = "0"; marginIn.step = "any";
+    marginIn.value = String(getMargin());
+    marginIn.addEventListener("change", function () {
+      var v = parseFloat(marginIn.value);
+      if (!isFinite(v) || v < 0) v = 25;
+      jset("zen_scan_margin", v);
+      state.rows.forEach(function (r) { if (!r.sellTouched) r.sell = null; });
+      renderReview();
+    });
+    field("حاشیهٔ سود قیمت فروش (٪)", marginIn);
     b.appendChild(metaBox);
 
     /* جدول ردیف‌ها */
@@ -2120,7 +2510,7 @@
     var tbl = el("table", "zen-scan-table");
     var thead = el("thead");
     var hr = el("tr");
-    ["", "نام کالا", "وضعیت", "تطبیق", "تعداد", "فی خرید", "مبلغ کل"].forEach(function (h) {
+    ["", "نام کالا", "وضعیت", "تطبیق", "تعداد", "فی خرید", "قیمت فروش", "گروه / زیرگروه", "مبلغ کل"].forEach(function (h) {
       var th = el("th", null, h);
       hr.appendChild(th);
     });
@@ -2190,10 +2580,12 @@
         sel.addEventListener("change", function () {
           r.matchId = sel.value;
           r.matchKind = sel.value ? "exact" : "new";
+          /* با تغییر تطبیق، قیمت فروش و گروه از نو بر اساس وضعیت جدید تنظیم می‌شود */
+          if (!r.sellTouched) { r.sell = null; sellIn.value = sellDefault() || ""; }
+          gsWrap.style.display = r.matchId ? "none" : "";
         });
         td2.appendChild(sel);
       }
-      renderMatchCell();
       tr.appendChild(td2);
 
       var qtyIn = el("input", "zen-scan-in num");
@@ -2205,8 +2597,93 @@
       var priceIn = el("input", "zen-scan-in num");
       priceIn.type = "number"; priceIn.min = "0"; priceIn.step = "any"; priceIn.dir = "ltr";
       priceIn.value = r.price;
-      priceIn.addEventListener("change", function () { r.price = parseFloat(priceIn.value) || 0; calcTotal(); refreshTotals(); });
+      priceIn.addEventListener("change", function () {
+        r.price = parseFloat(priceIn.value) || 0;
+        calcTotal();
+        refreshTotals();
+        /* قیمت خرید عوض شد → قیمت فروشِ دست‌نخورده خودکار به‌روز می‌شود */
+        if (!r.sellTouched) { r.sell = null; sellIn.value = sellDefault() || ""; }
+      });
       var td4 = el("td"); td4.appendChild(priceIn); tr.appendChild(td4);
+
+      /* قیمت فروش — پیش‌فرض = فی خرید × (۱ + حاشیهٔ سود٪)؛ برای کالای موجود، فی فروش فعلی */
+      var sellIn = el("input", "zen-scan-in num");
+      sellIn.type = "number"; sellIn.min = "0"; sellIn.step = "any"; sellIn.dir = "ltr";
+      sellIn.placeholder = "قیمت فروش";
+      function sellDefault() {
+        if (r.matchId) {
+          var p = null;
+          state.products.forEach(function (pp) { if (pp.id === r.matchId) p = pp; });
+          if (p && Number(p.sellPrice) > 0) return Math.round(Number(p.sellPrice));
+          return null;
+        }
+        return Math.round((r.price || 0) * (1 + getMargin() / 100));
+      }
+      if (r.sell == null) r.sell = sellDefault();
+      sellIn.value = (r.sell != null && r.sell > 0) ? r.sell : "";
+      sellIn.addEventListener("change", function () {
+        var v = parseFloat(sellIn.value);
+        r.sell = (isFinite(v) && v > 0) ? Math.round(v) : null;
+        r.sellTouched = r.sell != null;
+        if (r.sell == null) { r.sell = sellDefault(); sellIn.value = (r.sell != null && r.sell > 0) ? r.sell : ""; }
+      });
+      var tdSell = el("td"); tdSell.appendChild(sellIn); tr.appendChild(tdSell);
+
+      /* گروه و زیرگروه — فقط برای کالای جدید (در ثبت، گروه جدید هم ساخته می‌شود) */
+      var tdGs = el("td");
+      var gsWrap = el("div", "zen-scan-gs");
+      gsWrap.style.display = r.matchId ? "none" : "";
+      var gIn = el("input", "zen-scan-in gs");
+      gIn.type = "text"; gIn.placeholder = "گروه";
+      gIn.value = r.groupName || "";
+      var sIn = el("input", "zen-scan-in gs");
+      sIn.type = "text"; sIn.placeholder = "زیرگروه";
+      sIn.value = r.subName || "";
+      var gdls = el("div"), sdls = el("div");
+      gsWrap.appendChild(gIn); gsWrap.appendChild(sIn); gsWrap.appendChild(gdls); gsWrap.appendChild(sdls);
+      tdGs.appendChild(gsWrap);
+      tr.appendChild(tdGs);
+      function uniqNames(arr) {
+        var seen = {}, out = [];
+        (arr || []).forEach(function (x) {
+          x = String(x || "").trim();
+          if (x && !seen[x]) { seen[x] = 1; out.push(x); }
+        });
+        return out;
+      }
+      function groupNameById(gid) {
+        var n = "";
+        (state.groups || []).forEach(function (g) { if (g.id === gid) n = String(g.name || ""); });
+        return n;
+      }
+      function fillGdl() {
+        gdls.innerHTML = "";
+        var dl = el("datalist"); dl.id = "zen-gdl-" + ri;
+        uniqNames((state.groups || []).map(function (g) { return g.name; })).forEach(function (n) {
+          var o = el("option"); o.value = n; dl.appendChild(o);
+        });
+        gdls.appendChild(dl);
+        gIn.setAttribute("list", dl.id);
+      }
+      function fillSdl() {
+        sdls.innerHTML = "";
+        var dl = el("datalist"); dl.id = "zen-sdl-" + ri;
+        var gn = String(r.groupName || "").trim();
+        uniqNames((state.subs || []).filter(function (s) {
+          if (!gn) return true;
+          var gid = s.groupId || (s.group && s.group.id);
+          return String(groupNameById(gid) || "").trim() === gn;
+        }).map(function (s) { return s.name; })).forEach(function (n) {
+          var o = el("option"); o.value = n; dl.appendChild(o);
+        });
+        sdls.appendChild(dl);
+        sIn.setAttribute("list", dl.id);
+      }
+      fillGdl(); fillSdl();
+      gIn.addEventListener("change", function () { r.groupName = gIn.value.trim(); fillSdl(); });
+      sIn.addEventListener("change", function () { r.subName = sIn.value.trim(); });
+      /* پر کردن سلول تطبیق بعد از آماده شدن sellIn/gsWrap (شنوندهٔ تغییر به آن‌ها ارجاع دارد) */
+      renderMatchCell();
 
       var totCell = el("td", "zen-scan-linenum", fmt(r.qty * r.price));
       function calcTotal() { totCell.textContent = fmt((r.qty || 0) * (r.price || 0)); }
@@ -2222,7 +2699,8 @@
     var addRow = el("button", "zen-scan-btn small");
     addRow.type = "button"; addRow.textContent = "＋ افزودن ردیف دستی";
     addRow.addEventListener("click", function () {
-      state.rows.push({ name: "", qty: 1, price: 0, total: 0, matchId: "", matchKind: "new", candidates: [], include: true });
+      state.rows.push({ name: "", qty: 1, price: 0, total: 0, matchId: "", matchKind: "new", candidates: [], include: true,
+        sell: null, sellTouched: false, groupName: "", subName: "" });
       renderReview();
     });
     b.appendChild(addRow);
@@ -2285,11 +2763,16 @@
     var importPromise = newRows.length
       ? api("POST", "/api/products-import", {
           rows: newRows.map(function (r) {
+            var sell = (r.sell != null && r.sell > 0) ? Math.round(r.sell)
+              : Math.round((r.price || 0) * (1 + getMargin() / 100));
             return {
               name: r.name,
               unit: "",
               buyPrice: r.price || 0,
-              sellPrice: "",
+              /* قیمت فروش خودکار = قیمت خرید × (۱ + حاشیهٔ سود٪) — در جدول بازبینی قابل تغییر بود */
+              sellPrice: sell,
+              group: r.groupName || "",
+              sub: r.subName || "",
               initialAmount: 0, /* موجودی از طریق سند ورود کالا اضافه می‌شود */
               desc: "ایجادشده با اسکن فاکتور"
             };
@@ -2303,23 +2786,27 @@
         state.products = res.rows || [];
         var map = {};
         state.products.forEach(function (p) { map[normName(p.name).toLowerCase()] = p.id; });
-        var items = [], priceUpdates = [], missing = [];
+        var items = [], priceUpdates = [], sellUpdates = [], missing = [];
         rows.forEach(function (r) {
           var pid = r.matchId;
           if (!pid) pid = map[normName(r.name).toLowerCase()] || "";
           if (!pid) { missing.push(r.name); return; }
           items.push({ productId: pid, count: r.qty, text: "اسکن فاکتور — فی " + fmt(r.price) });
           if (r.price > 0) priceUpdates.push({ id: pid, name: r.name, price: r.price });
+          /* قیمت فروش کالای موجود — فقط برای ادمین اصلی و فقط اگر کاربر تغییرش داده باشد */
+          if (r.sell != null && r.sell > 0 && r.sellTouched) sellUpdates.push({ id: pid, price: Math.round(r.sell) });
         });
         if (missing.length) {
           toast("برای " + missing.length + " ردیف کالای متناظر پیدا نشد: " + missing.slice(0, 3).join("، "), true);
         }
         if (!items.length) { setProgress(null); return null; }
-        setProgress("به‌روزرسانی قیمت خرید کالاهای موجود…", 70);
+        setProgress("به‌روزرسانی قیمت کالاهای موجود…", 70);
         var updates = isAdmin()
           ? Promise.all(priceUpdates.map(function (u) {
               return api("PUT", "/api/crud/product", { id: u.id, buyPrice: u.price }).catch(function () { return null; });
-            }))
+            }).concat(sellUpdates.map(function (u) {
+              return api("PUT", "/api/crud/product", { id: u.id, sellPrice: u.price }).catch(function () { return null; });
+            })))
           : Promise.resolve([]);
         return updates.then(function () {
           setProgress("ثبت سند ورود کالا…", 85);
@@ -2363,13 +2850,15 @@
     /* شیت ۱: قالب ورود کالاها (قابل استفاده در «ورود گروهی کالاها») */
     var s1 = [["ردیف", "سریال", "نام کالا", "گروه", "زیرگروه", "واحد", "قیمت خرید", "قیمت فروش", "تخفیف خرید %", "تخفیف فروش %", "مالیات %", "بارکد", "بارکد ۲", "موجودی اولیه", "حداقل موجودی", "حداکثر موجودی", "فعال", "توضیحات"]];
     rows.forEach(function (r, i) {
-      s1.push([i + 1, "", r.name, "", "", "", r.price || 0, "", "", "", "", "", "", r.qty || 0, "", "", "فعال", "اسکن فاکتور"]);
+      var sell = (r.sell != null && r.sell > 0) ? r.sell : Math.round((r.price || 0) * (1 + getMargin() / 100));
+      s1.push([i + 1, "", r.name, r.groupName || "", r.subName || "", "", r.price || 0, sell, "", "", "", "", "", r.qty || 0, "", "", "فعال", "اسکن فاکتور"]);
     });
     /* شیت ۲: گزارش اقلام فاکتور */
-    var s2 = [["تاریخ سند", state.meta.date], ["انبار", (state.stores.find(function (s) { return s.id === state.meta.storeId; }) || {}).name || ""], ["تأمین‌کننده", (state.persons.find(function (p) { return p.id === state.meta.personId; }) || {}).name || "—"], [], ["ردیف", "نام کالا", "تطبیق", "تعداد", "فی خرید", "مبلغ کل"]];
+    var s2 = [["تاریخ سند", state.meta.date], ["انبار", (state.stores.find(function (s) { return s.id === state.meta.storeId; }) || {}).name || ""], ["تأمین‌کننده", (state.persons.find(function (p) { return p.id === state.meta.personId; }) || {}).name || "—"], [], ["ردیف", "نام کالا", "تطبیق", "گروه", "زیرگروه", "تعداد", "فی خرید", "قیمت فروش", "مبلغ کل"]];
     rows.forEach(function (r, i) {
       var kind = r.matchId ? "موجود در انبار" : "کالای جدید";
-      s2.push([i + 1, r.name, kind, r.qty || 0, r.price || 0, (r.qty || 0) * (r.price || 0)]);
+      var sell = (r.sell != null && r.sell > 0) ? r.sell : "";
+      s2.push([i + 1, r.name, kind, r.groupName || "", r.subName || "", r.qty || 0, r.price || 0, sell, (r.qty || 0) * (r.price || 0)]);
     });
     var sum = rows.reduce(function (a, r) { return a + (r.qty || 0) * (r.price || 0); }, 0);
     s2.push([], ["جمع اقلام", sum]);
@@ -2401,6 +2890,8 @@
   /* ---------- API عمومی ---------- */
   window.zenOpenScanner = openScanner;
   window.zenCloseScanner = closeScanner;
+  window.zenOpenAiSettings = openAiSheet;
+  window.zenBuildAiPanel = buildAiPanel;
   /* ابزار تست/اشکال‌زدایی */
   window.zenScanDebug = {
     parseInvoiceText: parseInvoiceText,
@@ -2421,6 +2912,10 @@
     digitsOf: digitsOf,
     numericTok: numericTok,
     consensusPrices: consensusPrices,
+    filterGeminiModels: filterGeminiModels,
+    geminiTest: geminiTest,
+    fetchGeminiModels: fetchGeminiModels,
+    getMargin: getMargin,
     /* فقط برای تست خودکار: اسکن یک تصویر با URL */
     scanFileUrl: function (url) {
       return fetch(url).then(function (r) { return r.blob(); }).then(function (b) {

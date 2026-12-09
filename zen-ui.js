@@ -107,6 +107,19 @@
     window.zenSetUIMode(getMode() === "modern" ? "classic" : "modern");
   };
 
+  /* ناوبری به صفحهٔ تنظیمات برنامه — از پنجرهٔ اسکن و شیت هوش مصنوعی استفاده می‌شود */
+  window.zenGoSettings = function () {
+    var labels = ["تنظیمات پایه", "تنظیمات"];
+    for (var i = 0; i < labels.length; i++) {
+      var ab = asideBtnByTitle(labels[i]);
+      if (ab) { ab.click(); return true; }
+    }
+    var mb = btnByText("تنظیمات پایه") || btnByText("تنظیمات");
+    if (mb) { mb.click(); return true; }
+    showToast("بخش «تنظیمات» در برنامه یافت نشد");
+    return false;
+  };
+
   /* هم‌گام‌سازی بین تب‌ها */
   window.addEventListener("storage", function (e) {
     if (e.key === KEY && (e.newValue === "modern" || e.newValue === "classic")) {
@@ -2293,6 +2306,11 @@
       pending = null;
       var rootEl = document.getElementById("zen-customize-root");
       if (rootEl) buildPanelInto(rootEl);
+      /* کارت تنظیمات هوش مصنوعی در صفحهٔ تنظیمات برنامه (کارت React فقط ظرف خالی است) */
+      var aiRoot = document.getElementById("zen-ai-root");
+      if (aiRoot && window.zenBuildAiPanel && !aiRoot.firstElementChild) {
+        try { window.zenBuildAiPanel(aiRoot); } catch (e) {}
+      }
       refreshAll();
     });
   });
