@@ -1,5 +1,5 @@
 /* Service Worker — Zenbalance (PWA آفلاین) */
-const CACHE = "zenbalance-v17";
+const CACHE = "zenbalance-v18";
 
 /* فایل‌های پوسته برنامه که در نصب اول پیش‌بارگذاری می‌شوند */
 const PRECACHE = [
@@ -7,6 +7,7 @@ const PRECACHE = [
   "/zenbalance-web/offline.html",
   "/zenbalance-web/manifest.json",
   "/zenbalance-web/zen-modern.css",
+  "/zen-ai.js",
   "/zenbalance-web/zen-ui.js",
   "/zenbalance-web/icons/icon-192.png",
   "/zenbalance-web/icons/icon-512.png",

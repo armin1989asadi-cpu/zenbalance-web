@@ -1780,16 +1780,16 @@
     modebtns.appendChild(btnLocal); modebtns.appendChild(btnCloud);
     modewrap.appendChild(modebtns);
 
-    /* پیکربندی موتور ابری — انتخاب مدل در زمان اسکن + بروزرسانی فهرست + تست ارتباط */
+    /* پیکربندی موتور ابری — انتخاب مدل در زمان اسکن + بروزرسانی فهرست + تست ارتباط
+       همه‌چیز از لایهٔ مرکزی ZenAI (zen-ai.js) خوانده می‌شود: یک وضعیت مشترک برای
+       تنظیمات، پنجرهٔ اسکن و هر مصرف‌کنندهٔ دیگر؛ کلید فقط از مخزن امن. */
     var cloudcfg = el("div", "zen-scan-cloudcfg");
     cloudcfg.style.display = state.mode === "cloud" ? "" : "none";
-    var ai = aiCfg();
+    var zenai = window.ZenAI;
 
     var chip = el("div", "zen-ai-row");
-    chip.appendChild(el("span", "zen-ai-status " + (ai.key ? "zen-ai-ok" : "zen-ai-bad"),
-      ai.key
-        ? "کلید API ثبت شده ✓"
-        : "کلید API ثبت نشده ✗ — از تنظیمات هوش مصنوعی ثبت کنید"));
+    var chipLbl = el("span", "zen-ai-status");
+    chip.appendChild(chipLbl);
     var goAi = el("button", "zen-scan-btn small");
     goAi.type = "button";
     goAi.textContent = "⚙ تنظیمات هوش مصنوعی";
@@ -1812,62 +1812,65 @@
     var tstBtn = el("button", "zen-scan-btn small");
     tstBtn.type = "button";
     tstBtn.textContent = "🔌 تست ارتباط";
-    tstBtn.title = "ارسال پیام آزمایشی واقعی به مدل انتخابی و نمایش زمان ارتباط";
+    tstBtn.title = "ارسال پیام آزمایشی واقعی به مدل انتخابی و نمایش زمان رفت‌وبرگشت";
     mdlRow.appendChild(mdlSel); mdlRow.appendChild(refBtn); mdlRow.appendChild(tstBtn);
     mdlF.appendChild(mdlRow);
     var mdlStatus = el("div", "zen-ai-status");
     mdlF.appendChild(mdlStatus);
     cloudcfg.appendChild(mdlF);
 
-    function fillModels(cache) {
+    function refreshChip(st) {
+      chipLbl.className = "zen-ai-status " + (st.hasKey ? "zen-ai-ok" : "zen-ai-bad");
+      chipLbl.textContent = st.hasKey
+        ? "کلید API ثبت شده ✓ (مخزن رمزنگاری‌شده)"
+        : "کلید API ثبت نشده ✗ — از تنظیمات هوش مصنوعی ثبت کنید";
+    }
+    function fillModels(st) {
       mdlSel.innerHTML = "";
-      (cache.list || []).forEach(function (m) {
+      (st.list || []).forEach(function (m) {
         var o = el("option", null, m);
         o.value = m;
         mdlSel.appendChild(o);
       });
-      var cur = aiCfg().model;
-      if (cache.list.indexOf(cur) < 0) cur = cache.list[0] || "";
-      mdlSel.value = cur;
-      if (cur) aiSaveModel(cur);
+      if (st.model) mdlSel.value = st.model;
       mdlStatus.className = "zen-ai-status";
-      mdlStatus.textContent = cache.fallback
-        ? "فهرست پیش‌فرض — با دکمهٔ 🔄 مدل‌های موجود در حساب شما از سرور گرفته می‌شود"
-        : ((cache.list || []).length + " مدل آماده — آخرین بروزرسانی: " + fmtTime(cache.ts));
+      mdlStatus.textContent = st.listSource === "server"
+        ? ((st.list || []).length + " مدل از سرور — آخرین بروزرسانی: " + fmtTime(st.listUpdatedAt))
+        : "فهرست پیش‌فرض — با دکمهٔ 🔄 مدل‌های موجود در حساب شما از سرور گرفته می‌شود";
     }
-    fillModels(aiModelsCache());
-    mdlSel.addEventListener("change", function () { aiSaveModel(mdlSel.value); });
-    refBtn.addEventListener("click", function () {
-      var key = aiCfg().key;
-      if (!key) { toast("ابتدا کلید API را در تنظیمات هوش مصنوعی وارد کنید", true); return; }
-      refBtn.disabled = true; refBtn.textContent = "…";
-      mdlStatus.className = "zen-ai-status";
-      mdlStatus.textContent = "در حال دریافت فهرست مدل‌ها از سرور…";
-      fetchGeminiModels(key).then(function (cache) {
-        fillModels(cache);
-        toast(cache.list.length + " مدل دریافت شد");
-      }).catch(function (e) {
-        mdlStatus.className = "zen-ai-status zen-ai-bad";
-        mdlStatus.textContent = "✗ " + (e.message || String(e));
-      }).then(function () { refBtn.disabled = false; refBtn.textContent = "🔄"; });
-    });
-    tstBtn.addEventListener("click", function () {
-      var key = aiCfg().key, model = mdlSel.value;
-      if (!key) { toast("ابتدا کلید API را وارد کنید", true); return; }
-      if (!model) { toast("مدلی انتخاب نشده است", true); return; }
-      tstBtn.disabled = true;
-      mdlStatus.className = "zen-ai-status";
-      mdlStatus.textContent = "در حال تست ارتباط با " + model + " …";
-      var t0 = (window.performance && performance.now()) || Date.now();
-      geminiTest(key, model).then(function (res) {
-        mdlStatus.className = "zen-ai-status zen-ai-ok";
-        mdlStatus.textContent = "✓ ارتباط موفق با " + model + " — زمان: " + (res.ms / 1000).toFixed(1) + " ثانیه";
-      }).catch(function (e) {
-        var sec = (((window.performance && performance.now()) || Date.now()) - t0) / 1000;
-        mdlStatus.className = "zen-ai-status zen-ai-bad";
-        mdlStatus.textContent = "✗ ارتباط ناموفق (پس از " + sec.toFixed(1) + " ثانیه): " + (e.message || String(e));
-      }).then(function () { tstBtn.disabled = false; });
-    });
+    function paintAi(st) { refreshChip(st); fillModels(st); }
+    if (zenai) {
+      zenai.ready.then(function () { paintAi(zenai.getState()); });
+      zenai.subscribe(function (st) { paintAi(st); });
+      mdlSel.addEventListener("change", function () { zenai.setSelectedModel(mdlSel.value); });
+      refBtn.addEventListener("click", function () {
+        refBtn.disabled = true; refBtn.textContent = "…";
+        mdlStatus.className = "zen-ai-status";
+        mdlStatus.textContent = "در حال دریافت فهرست مدل‌ها از سرور…";
+        zenai.refreshAvailableModelsFromApi().then(function (r) {
+          if (r.ok) { toast(r.message); paintAi(zenai.getState()); }
+          else { mdlStatus.className = "zen-ai-status zen-ai-bad"; mdlStatus.textContent = "✗ " + r.message; }
+        }).then(function () { refBtn.disabled = false; refBtn.textContent = "🔄"; });
+      });
+      tstBtn.addEventListener("click", function () {
+        var model = mdlSel.value;
+        if (!model) { toast("مدلی انتخاب نشده است", true); return; }
+        tstBtn.disabled = true;
+        mdlStatus.className = "zen-ai-status";
+        mdlStatus.textContent = "در حال تست ارتباط با " + model + " …";
+        zenai.testConnection(model).then(function (res) {
+          mdlStatus.className = "zen-ai-status " + (res.ok ? "zen-ai-ok" : "zen-ai-bad");
+          mdlStatus.textContent = res.ok
+            ? "✓ ارتباط موفق با " + res.model + " — زمان رفت‌وبرگشت: " + res.latencyMs + " میلی‌ثانیه (" + (res.latencyMs / 1000).toFixed(2) + " ثانیه)"
+            : "✗ ارتباط ناموفق: " + res.message;
+        }).then(function () { tstBtn.disabled = false; });
+      });
+    } else {
+      mdlStatus.className = "zen-ai-status zen-ai-bad";
+      mdlStatus.textContent = "✗ لایهٔ ZenAI بارگیری نشده است — صفحه را بروزرسانی کنید";
+      chipLbl.className = "zen-ai-status zen-ai-bad";
+      chipLbl.textContent = "کلید API: وضعیت نامشخص";
+    }
 
     var cloudhint = el("div", "zen-scan-hint",
       "مدل را همین‌جا برای این اسکن انتخاب کنید؛ فهرست با 🔄 از سرور گوگل بروزرسانی می‌شود و «تست ارتباط» پیش از اسکن، سلامت مدل و سهمیه را با زمان‌سنجی واقعی نشان می‌دهد.");
@@ -2062,99 +2065,98 @@
     "- هیچ متنی خارج از JSON ننویس."
   ].join("\n");
 
-  function geminiInvoice(dataUrl, key, model) {
-    var b64 = String(dataUrl).split(",")[1] || "";
-    var url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent";
-    var body = {
-      contents: [{
-        parts: [
-          { inlineData: { mimeType: "image/jpeg", data: b64 } },
-          { text: GEMINI_PROMPT }
-        ]
-      }],
-      generationConfig: { temperature: 0, responseMimeType: "application/json" }
-    };
-    return fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-      body: JSON.stringify(body)
-    }).then(function (r) {
-      return r.json().catch(function () { return {}; }).then(function (j) {
-        if (!r.ok) {
-          var msg = j && j.error && j.error.message ? j.error.message : ("HTTP " + r.status);
-          throw new Error(msg);
-        }
-        var cand = (j.candidates && j.candidates[0]) || null;
-        var txt = "";
-        if (cand && cand.content && cand.content.parts) {
-          txt = cand.content.parts.map(function (p) { return p.text || ""; }).join("");
-        }
-        txt = String(txt || "").trim().replace(/^```(json)?/i, "").replace(/```$/, "").trim();
-        var data = null;
-        try { data = JSON.parse(txt); } catch (e) {
-          var m = txt.match(/\{[\s\S]*\}/);
-          if (m) { try { data = JSON.parse(m[0]); } catch (e2) {} }
-        }
-        if (!data) throw new Error("پاسخ موتور ابری قابل تحلیل نبود");
-        return data;
-      });
-    });
+  /* تحلیل پاسخ JSON مدل — حذف حصار ```json و استخراج اولین شیء */
+  function parseCloudJson(txt) {
+    var s = String(txt || "").trim().replace(/^```(json)?/i, "").replace(/```$/, "").trim();
+    var data = null;
+    try { data = JSON.parse(s); } catch (e) {
+      var m = s.match(/\{[\s\S]*\}/);
+      if (m) { try { data = JSON.parse(m[0]); } catch (e2) {} }
+    }
+    return data;
   }
 
   function runScanCloud() {
-    var cfg = jget("zen_scan_cloud", null) || {};
-    var key = String(cfg.key || "").trim();
-    if (!key) {
-      toast("ابتدا کلید API را در «تنظیمات هوش مصنوعی» وارد کنید", true);
-      if (window.zenOpenAiSettings) window.zenOpenAiSettings();
+    var zenai = window.ZenAI;
+    if (!zenai) {
+      toast("لایهٔ ارتباط با هوش مصنوعی بارگیری نشده است — صفحه را بروزرسانی کنید", true);
       return Promise.resolve();
     }
-    var model = String(cfg.model || "").trim() || "gemini-3.5-flash-lite";
-    setProgress("بارگیری انبار و ارسال تصاویر به موتور ابری…", 8);
-    return loadContext().then(function () {
-      var allRows = [];
-      var n = state.images.length;
-      var chain = Promise.resolve();
-      state.images.forEach(function (im, idx) {
-        chain = chain.then(function () {
-          var base = 10 + (idx / n) * 72;
-          setProgress("شناسایی صفحهٔ " + (idx + 1) + " از " + n + " با موتور ابری…", base + 14);
-          return geminiInvoice(im.dataUrl, key, model).then(function (data) {
-            var items = (data && data.items) || [];
-            items.forEach(function (it) {
-              var name = String(it && it.name == null ? "" : it.name).trim();
-              if (!name) return;
-              var qty = Number(it.qty == null ? NaN : it.qty);
-              var price = Number(it.unit_price == null ? NaN : it.unit_price);
-              var total = Number(it.total == null ? NaN : it.total);
-              if (!isFinite(qty) || qty <= 0) qty = 0;
-              if (!isFinite(price) || price < 0) price = 0;
-              if (!isFinite(total) || total < 0) total = 0;
-              if (!total && qty && price) total = qty * price;
-              if (!price && qty && total && total % qty === 0) price = Math.round(total / qty);
-              if (!qty && price && total && price > 0) { var q2 = total / price; if (Math.abs(q2 - Math.round(q2)) < 0.01) qty = Math.round(q2); }
-              allRows.push({ name: name, qty: qty, price: price, total: total, ok: true, cloud: true, y: allRows.length });
+    return zenai.ready.then(function () {
+      return zenai.validateConnectionReady();
+    }).then(function (ready) {
+      if (!ready.ok) {
+        toast(ready.message, true);
+        if (window.zenOpenAiSettings) window.zenOpenAiSettings();
+        return null;
+      }
+      var st = zenai.getState();
+      var model = st.model || zenai.defaultModel;
+      setProgress("بارگیری انبار و آماده‌سازی ارسال به مدل " + model + "…", 8);
+      return loadContext().then(function () {
+        var allRows = [];
+        var n = state.images.length;
+        var chain = Promise.resolve();
+        state.images.forEach(function (im, idx) {
+          chain = chain.then(function () {
+            var base = 10 + (idx / n) * 72;
+            setProgress("آماده‌سازی تصویر صفحهٔ " + (idx + 1) + " از " + n + " (فشرده‌سازی ۱۲۸۰px/JPEG)…", base + 8);
+            /* پایپلاین پیوست مطابق معماری: محدود به ۱۲۸۰px و JPEG کیفیت ۸۲ */
+            return zenai.prepareImageDataUrl(im.dataUrl, "فاکتور-" + (idx + 1) + ".jpg").then(function (img) {
+              setProgress("ارسال صفحهٔ " + (idx + 1) + " به " + model + " و انتظار برای پاسخ…", base + 16);
+              return zenai.generateContent({
+                model: model,
+                message: GEMINI_PROMPT,
+                attachments: [img],
+                jsonMode: true,
+                temperature: 0.0,
+                maxOutputTokens: 8192
+              });
+            }).then(function (r) {
+              if (!r.ok) {
+                toast("خطای موتور ابری: " + r.message, true);
+                return;
+              }
+              setProgress("دریافت و تحلیل پاسخ صفحهٔ " + (idx + 1) + "…", base + 62);
+              var data = parseCloudJson(r.text);
+              if (!data) {
+                toast("پاسخ مدل قابل تحلیل نبود" + (r.finishReason ? " (پایان: " + r.finishReason + ")" : ""), true);
+                return;
+              }
+              var items = (data && data.items) || [];
+              items.forEach(function (it) {
+                var name = String(it && it.name == null ? "" : it.name).trim();
+                if (!name) return;
+                var qty = Number(it.qty == null ? NaN : it.qty);
+                var price = Number(it.unit_price == null ? NaN : it.unit_price);
+                var total = Number(it.total == null ? NaN : it.total);
+                if (!isFinite(qty) || qty <= 0) qty = 0;
+                if (!isFinite(price) || price < 0) price = 0;
+                if (!isFinite(total) || total < 0) total = 0;
+                if (!total && qty && price) total = qty * price;
+                if (!price && qty && total && total % qty === 0) price = Math.round(total / qty);
+                if (!qty && price && total && price > 0) { var q2 = total / price; if (Math.abs(q2 - Math.round(q2)) < 0.01) qty = Math.round(q2); }
+                allRows.push({ name: name, qty: qty, price: price, total: total, ok: true, cloud: true, y: allRows.length });
+              });
+              if (data && data.invoice_total) state.invoiceTotal = data.invoice_total;
             });
-            if (data && data.invoice_total) state.invoiceTotal = data.invoice_total;
-          }).catch(function (e) {
-            toast("خطای موتور ابری: " + (e && e.message ? e.message : e), true);
           });
         });
-      });
-      return chain.then(function () {
-        state.rawText = "";
-        if (!allRows.length) {
+        return chain.then(function () {
+          state.rawText = "";
+          if (!allRows.length) {
+            setProgress(null);
+            toast("موتور ابری ردیفی برنگرداند — «تست ارتباط» را بزنید، مدل دیگری انتخاب کنید یا موتور محلی را برگزینید", true);
+            renderPicker();
+            return;
+          }
+          setProgress("تطبیق کالاها با انبار…", 94);
+          var rows = allRows.map(function (r) { return buildRow(r); });
+          matchRows(rows);
+          state.rows = rows;
           setProgress(null);
-          toast("موتور ابری ردیفی برنگرداند — کلید/مدل و اینترنت را بررسی کنید یا موتور محلی را انتخاب کنید", true);
-          renderPicker();
-          return;
-        }
-        setProgress("تطبیق کالاها با انبار…", 94);
-        var rows = allRows.map(function (r) { return buildRow(r); });
-        matchRows(rows);
-        state.rows = rows;
-        setProgress(null);
-        renderReview();
+          renderReview();
+        });
       });
     }).catch(function (e) {
       setProgress(null);
@@ -2164,153 +2166,41 @@
   }
 
   /* ============================================================
-     تنظیمات هوش مصنوعی (اسکن ابری Gemini) — همه‌چیز در صفحهٔ «تنظیمات»
-     کلید API، انتخاب مدل از فهرستِ قابل بروزرسانی (فقط مدل‌های متنی
-     نسل ۳+ با سهمیهٔ رایگان)، دکمهٔ تست ارتباط با زمان‌سنجی واقعی
+     تنظیمات هوش مصنوعی — لایهٔ مرکزی ZenAI (zen-ai.js)
+     کلید رمزنگاری‌شده (AES-256-GCM/Keystore)، حالت مستقیم/پروکسی،
+     فهرست مدل‌ها با کش نسخه‌دار و تست واقعی ارتباط — همه از یک وضعیت Reactive.
+     این توابع برای سازگاری نام‌های قبلی، فقط روی ZenAI پیچ می‌خورند.
      ============================================================ */
-  var AI_FALLBACK_MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"];
-  function aiCfg() {
-    var c = jget("zen_scan_cloud", null) || {};
-    return { key: String(c.key || "").trim(), model: String(c.model || "").trim() };
-  }
-  function aiSaveKey(key) {
-    var c = jget("zen_scan_cloud", null) || {};
-    c.key = String(key || "").trim();
-    jset("zen_scan_cloud", c);
-  }
-  function aiSaveModel(model) {
-    var c = jget("zen_scan_cloud", null) || {};
-    c.model = String(model || "").trim();
-    jset("zen_scan_cloud", c);
-  }
-  function aiModelsCache() {
-    var v = jget("zen_ai_models", null);
-    if (v && Array.isArray(v.list) && v.list.length) return v;
-    return { list: AI_FALLBACK_MODELS.slice(), ts: 0, fallback: true };
-  }
-  /* واکشی مدل‌های متنیِ قابل استفاده از ListModels — با چند مرحلهٔ فیلتر تا
-     فهرست هیچ‌وقت خالی نماند:
-       ۱) نسل ۳ به بالا + خانوادهٔ Flash/Flash-Lite (سهمیهٔ رایگان) — خواستهٔ اصلی
-       ۲) اگر خالی بود: هر مدل متنیِ نسل ۳ به بالا
-       ۳) اگر خالی بود: هر مدل متنیِ خانوادهٔ Flash (هر نسل)
-       ۴) اگر خالی بود: هر مدل متنیِ دیگر
-     مدل‌های غیرمتنی (tts/image/live/transcribe/embedding و…) همیشه حذف می‌شوند. */
-  function geminiGen(name) {
-    var mv = /^gemini-(\d+(?:\.\d+)?)/.exec(name);
-    if (mv) return parseFloat(mv[1]);
-    if (/^gemini-.*latest/.test(name)) return 97;   /* نام مستعار همیشه آخرین نسخه */
-    return -1;
-  }
-  var GEMINI_NON_TEXT = /tts|image|video|audio|live|omni|transcribe|embedding|aqa|veo|imagen|banana|robotics|computer|learnlm|nano|vision|exp/i;
-  function geminiTextFilter(list, minGen, needFlash) {
-    var seen = {}, out = [];
-    (list || []).forEach(function (m) {
-      var name = String((m && m.name) || "").replace(/^models\//, "");
-      var methods = (m && (m.supportedGenerationMethods || m.supportedActions || m.supportedMethods)) || null;
-      if (methods && methods.indexOf && methods.indexOf("generateContent") < 0) return;
-      if (!methods && !/^gemini-/.test(name)) return;           /* فقط خانوادهٔ gemini */
-      var gen = geminiGen(name);
-      if (minGen > 0 && gen < minGen) return;                    /* نسل کمتر از حد مجاز */
-      if (needFlash && !/flash/i.test(name)) return;             /* pro/پرچم‌دار = بدون سهمیهٔ رایگان */
-      if (GEMINI_NON_TEXT.test(name)) return;                    /* مدل غیرمتنی */
-      /* حذف نسخه‌های شماره‌دار تکراری (…-001) وقتی نام پایه موجود است */
-      var base = name.replace(/-\d{3}$/, "");
-      if (base !== name && seen[base] !== undefined) return;
-      if (seen[name]) return;
-      seen[name] = 1; seen[base] = 1;
-      out.push(name);
-    });
-    out.sort(function (a, b) {
-      var ga = geminiGen(a), gb = geminiGen(b);
-      if (ga !== gb) return gb - ga;                              /* نسل جدیدتر اول */
-      var la = /lite/.test(a) ? 1 : 0, lb = /lite/.test(b) ? 1 : 0;
-      if (la !== lb) return la - lb;                              /* flash کامل قبل از lite */
-      return a < b ? -1 : a > b ? 1 : 0;
-    });
-    return out;
+  function aiState() {
+    var zenai = window.ZenAI;
+    return zenai ? zenai.getState() : {
+      mode: "DIRECT", proxyUrl: "", model: "", hasKey: false,
+      list: [], listSource: "default", listUpdatedAt: 0,
+      test: { status: "idle", model: "", latencyMs: 0, message: "", httpCode: 0 }
+    };
   }
   function filterGeminiModels(list) {
-    var t = geminiTextFilter(list, 3, true);
-    if (!t.length) t = geminiTextFilter(list, 3, false);
-    if (!t.length) t = geminiTextFilter(list, 0, true);
-    if (!t.length) t = geminiTextFilter(list, 0, false);
-    return t;
+    /* فیلتر سخت‌گیرانهٔ معماری — فقط نسخهٔ ۳ به بالا، متنی، غیرپولی (Pure) */
+    var zenai = window.ZenAI;
+    if (!zenai) return [];
+    return zenai.pure.parseModelList(list, zenai.defaultModel).list;
   }
-  function fetchGeminiModels(key) {
-    /* لیست کامل با صفحه‌بندی (pageToken) — با ?key= در URL تا درخواست GET
-       ساده بماند و preflight CORS اضافه نداشته باشد */
-    function page(token) {
-      var url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200" +
-        (token ? "&pageToken=" + encodeURIComponent(token) : "") +
-        "&key=" + encodeURIComponent(key);
-      return fetch(url).then(function (r) {
-        return r.json().catch(function () { return {}; }).then(function (j) {
-          if (!r.ok) {
-            var code = r.status, msg = j && j.error && j.error.message ? String(j.error.message) : "HTTP " + code;
-            if (/api key not valid|api key invalid|api_key_invalid/i.test(msg) || code === 403 || code === 401)
-              throw new Error("کلید API نامعتبر است — کلید رایگان را از aistudio.google.com/app/apikey بررسی کنید");
-            if (code === 429) throw new Error("سهمیهٔ درخواست تمام شده — کمی بعد دوباره تلاش کنید");
-            throw new Error(msg.slice(0, 200));
-          }
-          return j;
-        });
-      });
-    }
-    var acc = [], tok = null, pages = 0;
-    function loop() {
-      return page(tok).then(function (j) {
-        acc = acc.concat(j.models || []);
-        tok = j.nextPageToken || null;
-        pages++;
-        if (tok && pages < 6) return loop();
-      });
-    }
-    return loop().then(function () {
-      var models = filterGeminiModels(acc);
-      if (!models.length) throw new Error("هیچ مدل متنیِ قابل استفاده در حساب شما یافت نشد — لیست را دستی بررسی کنید");
-      var cache = { list: models, ts: Date.now(), fallback: false };
-      jset("zen_ai_models", cache);
-      return cache;
+  function fetchGeminiModels() {
+    var zenai = window.ZenAI;
+    if (!zenai) return Promise.reject(new Error("ZenAI بارگیری نشده است"));
+    return zenai.refreshAvailableModelsFromApi().then(function (r) {
+      if (!r.ok) throw new Error(r.message);
+      var st = zenai.getState();
+      return { list: st.list, ts: st.listUpdatedAt, fallback: st.listSource === "default" };
     });
   }
   function geminiTest(key, model) {
-    var t0 = (window.performance && performance.now()) || Date.now();
-    var ctrl = window.AbortController ? new AbortController() : null;
-    var timer = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 25000) : null;
-    return fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: "سلام" }] }],
-        /* سقف توکن‌ها بالا گرفته شده تا مدل‌های دارای تفکر (thinking) فرصتِ
-           پاسخ پیدا کنند و تست به‌اشتباه «بی‌پاسخ» تشخیص داده نشود */
-        generationConfig: { temperature: 0, maxOutputTokens: 1024 }
-      }),
-      signal: ctrl ? ctrl.signal : undefined
-    }).then(function (r) {
-      return r.json().catch(function () { return {}; }).then(function (j) {
-        var ms = Math.round(((window.performance && performance.now()) || Date.now()) - t0);
-        if (timer) clearTimeout(timer);
-        if (!r.ok) {
-          var code = r.status, raw = j && j.error && j.error.message ? String(j.error.message) : ("HTTP " + code);
-          var msg;
-          if (/api key not valid|api key invalid|api_key_invalid/i.test(raw) || code === 403 || code === 401) {
-            msg = "کلید API نامعتبر است — کلید رایگان را از aistudio.google.com/app/apikey بررسی کنید";
-          } else if (code === 429) msg = "سهمیهٔ رایگان به پایان رسیده یا سرور شلوغ است (کد ۴۲۹)";
-          else if (code === 404) msg = "این مدل در حساب شما در دسترس نیست (کد ۴۰۴) — مدل دیگری انتخاب کنید";
-          else if (code === 400) msg = "درخواست نامعتبر است — نام مدل را بررسی کنید (کد ۴۰۰)";
-          else msg = "خطای سرور (کد " + code + ")";
-          throw new Error(msg + " — " + raw.slice(0, 160));
-        }
-        var cand = (j.candidates && j.candidates[0]) || null;
-        var txt = "";
-        if (cand && cand.content && cand.content.parts) txt = cand.content.parts.map(function (p) { return p.text || ""; }).join(" ");
-        return { ms: ms, text: String(txt || "").trim().slice(0, 120) };
-      });
-    }).catch(function (e) {
-      if (timer) clearTimeout(timer);
-      if (e && e.name === "AbortError") throw new Error("پاسخی در ۲۵ ثانیه دریافت نشد — سرور شلوغ است یا اینترنت قطع است");
-      throw e;
+    /* تست واقعی مسیر کامل — key پارامتر قدیمی است و از مخزن امن خوانده می‌شود */
+    var zenai = window.ZenAI;
+    if (!zenai) return Promise.reject(new Error("ZenAI بارگیری نشده است"));
+    return zenai.testConnection(model).then(function (r) {
+      if (!r.ok) throw new Error(r.message);
+      return { ms: r.latencyMs, text: r.message };
     });
   }
 
@@ -2327,12 +2217,44 @@
     return (isFinite(v) && v >= 0) ? v : 25;
   }
 
-  /* ساخت کارت تنظیمات — در صفحهٔ تنظیمات برنامه (#zen-ai-root) و در شیت مستقل */
+  /* ساخت کارت تنظیمات هوش مصنوعی — در صفحهٔ تنظیمات (#zen-ai-root) و شیت مستقل.
+     مطابق معماری ZenAI: حالت اتصال، مخزن کلید امن، پروکسی با نرمال‌سازی زنده،
+     فهرست مدل با کش نسخه‌دار + بروزرسانی + بازگشت به پیش‌فرض، تست واقعی ارتباط.
+     هر تغییر کلید/مدل/پروکسی/حالت، وضعیت تست قبلی را ریست و تست جاری را لغو می‌کند. */
   function buildAiPanel(root) {
+    var zenai = window.ZenAI;
     root.innerHTML = "";
     var card = el("div", "zen-ai-card");
 
-    /* کلید API */
+    if (!zenai) {
+      card.appendChild(el("div", "zen-ai-note",
+        "لایهٔ ارتباط با هوش مصنوعی (ZenAI) بارگیری نشده است — صفحه را بروزرسانی کنید یا کش برنامه را پاک کنید."));
+      root.appendChild(card);
+      return card;
+    }
+
+    /* --- ۱) حالت اتصال: مستقیم / پروکسی واسط --- */
+    var modeF = el("div", "zen-scan-field");
+    modeF.appendChild(el("label", null, "حالت اتصال به سرویس هوش مصنوعی:"));
+    var modeRow = el("div", "zen-scan-moderow");
+    var btnDirect = el("button", "zen-scan-mode");
+    btnDirect.type = "button";
+    btnDirect.textContent = "مستقیم (گوگل)";
+    var btnProxy = el("button", "zen-scan-mode");
+    btnProxy.type = "button";
+    btnProxy.textContent = "پروکسی واسط";
+    modeRow.appendChild(btnDirect); modeRow.appendChild(btnProxy);
+    modeF.appendChild(modeRow);
+    var modeHint = el("div", "zen-ai-note");
+    modeF.appendChild(modeHint);
+    card.appendChild(modeF);
+    function paintModeHint(st) {
+      modeHint.textContent = st.mode === "DIRECT"
+        ? "اتصال مستقیم به سرور گوگل (generativelanguage.googleapis.com) — ثبت کلید API الزامی است؛ کلید فقط در هدر امن x-goog-api-key ارسال می‌شود و هرگز در URL نمی‌آید."
+        : "اتصال از طریق دروازهٔ واسط شخصی (بدون نیاز به فیلترشکن) — اگر کلید ثبت نکنید، هدر کلید ارسال نمی‌شود و سرور واسط باید از کلید محیطی خودش استفاده کند.";
+    }
+
+    /* --- ۲) کلید API — مخزن امن رمزنگاری‌شده، جدا از تنظیمات معمولی --- */
     var keyF = el("div", "zen-scan-field");
     var keyHead = el("div", "zen-ai-row");
     keyHead.appendChild(el("label", null, "کلید API گوگل (Google AI Studio):"));
@@ -2344,31 +2266,77 @@
     keyIn.type = "password";
     keyIn.dir = "ltr";
     keyIn.autocomplete = "off";
+    keyIn.setAttribute("name", "zen-ai-key");
+    keyIn.setAttribute("readonly", "readonly");
     keyIn.placeholder = "AIza… — کلید رایگان از aistudio.google.com/app/apikey";
-    var showK = el("button", "zen-scan-btn small");
-    showK.type = "button";
-    showK.textContent = "نمایش";
-    keyRow.appendChild(keyIn); keyRow.appendChild(showK);
+    var keySave = el("button", "zen-scan-btn small");
+    keySave.type = "button";
+    keySave.textContent = "💾 ذخیره کلید";
+    var keyDel = el("button", "zen-scan-btn small");
+    keyDel.type = "button";
+    keyDel.textContent = "حذف";
+    keyRow.appendChild(keyIn); keyRow.appendChild(keySave); keyRow.appendChild(keyDel);
     keyF.appendChild(keyRow);
+    keyF.appendChild(el("div", "zen-ai-note",
+      "کلید با AES-256-GCM (IV ۱۲بایتی، تگ ۱۲۸بیتی) رمزنگاری و در مخزن امن دستگاه ذخیره می‌شود (اندروید: Android Keystore — وب: WebCrypto غیرقابل‌استخراج). مقدار کلید هرگز به‌صورت ساده نگهداری نمی‌شود، در حافظهٔ نمایش بازنویسی نمی‌شود و از پشتیبان‌گیری ابری مستثنی است. برای تعویض، کلید جدید را وارد و ذخیره کنید."));
     card.appendChild(keyF);
-
-    function refreshKeyBadge() {
-      var has = !!keyIn.value.trim();
-      keyBadge.textContent = has ? "ثبت شده ✓" : "ثبت نشده ✗";
-      keyBadge.className = "zen-ai-status " + (has ? "zen-ai-ok" : "zen-ai-bad");
+    function refreshKeyBadge(st) {
+      keyBadge.textContent = st.hasKey ? "ذخیره شده ✓ (رمزنگاری‌شده)" : "ثبت نشده ✗";
+      keyBadge.className = "zen-ai-status " + (st.hasKey ? "zen-ai-ok" : "zen-ai-bad");
     }
-    var keyT = null;
-    keyIn.addEventListener("input", function () {
-      refreshKeyBadge();
-      clearTimeout(keyT);
-      keyT = setTimeout(function () { aiSaveKey(keyIn.value.trim()); toast("کلید ذخیره شد"); }, 500);
+    keyIn.addEventListener("focus", function () { keyIn.removeAttribute("readonly"); });
+    keyIn.addEventListener("blur", function () { if (!keyIn.value) keyIn.setAttribute("readonly", "readonly"); });
+    keySave.addEventListener("click", function () {
+      var v = keyIn.value.trim();
+      if (!v) { toast("ابتدا کلید را وارد کنید", true); keyIn.focus(); return; }
+      keySave.disabled = true;
+      zenai.setKey(v).then(function (ok) {
+        if (ok) { keyIn.value = ""; keyIn.setAttribute("readonly", "readonly"); toast("کلید با رمزنگاری AES-256 ذخیره شد ✓"); }
+        else toast("ذخیرهٔ کلید ناموفق بود — مخزن امن در دسترس نیست", true);
+      }).then(function () { keySave.disabled = false; });
     });
-    showK.addEventListener("click", function () {
-      keyIn.type = keyIn.type === "password" ? "text" : "password";
-      showK.textContent = keyIn.type === "password" ? "نمایش" : "مخفی";
+    keyDel.addEventListener("click", function () {
+      zenai.clearKey().then(function (ok) {
+        keyIn.value = "";
+        toast(ok ? "کلید از مخزن امن حذف شد" : "حذف کلید ناموفق بود", !ok);
+      });
     });
 
-    /* انتخاب مدل + بروزرسانی فهرست */
+    /* --- ۳) آدرس پایهٔ پروکسی (فقط حالت PROXY) — نرمال‌سازی زنده --- */
+    var proxyF = el("div", "zen-scan-field");
+    proxyF.appendChild(el("label", null, "آدرس پایهٔ پروکسی واسط:"));
+    var proxyIn = el("input", "zen-scan-in");
+    proxyIn.type = "text";
+    proxyIn.dir = "ltr";
+    proxyIn.autocomplete = "off";
+    proxyIn.placeholder = "https://my-gateway.example.com";
+    proxyF.appendChild(proxyIn);
+    var proxyHint = el("div", "zen-ai-status");
+    proxyF.appendChild(proxyHint);
+    proxyF.appendChild(el("div", "zen-ai-note",
+      "https:// در نبود پروتکل خودکار اضافه می‌شود، پسوندهای انتهایی /v1beta/models و /v1 پاک می‌شوند و http فقط برای localhost پذیرفته می‌شود. مسیرهای استاندارد (استریم SSE، تست، لیست مدل‌ها) خودکار روی همین پایه ساخته می‌شوند."));
+    card.appendChild(proxyF);
+    function paintProxy(st) {
+      proxyF.style.display = st.mode === "PROXY" ? "" : "none";
+      var n = zenai.pure.normalizeBaseUrl(proxyIn.value);
+      if (proxyIn.value.trim() === "") {
+        proxyHint.className = "zen-ai-status";
+        proxyHint.textContent = st.proxyUrl ? ("آدرس ثبت‌شده: " + st.proxyUrl) : "آدرس دروازهٔ واسط ثبت نشده است";
+      } else if (n.ok) {
+        proxyHint.className = "zen-ai-status zen-ai-ok";
+        proxyHint.textContent = "آدرس معتبر ✓ — نرمال‌شده: " + n.url;
+      } else {
+        proxyHint.className = "zen-ai-status zen-ai-bad";
+        proxyHint.textContent = "✗ " + n.error;
+      }
+    }
+    proxyIn.addEventListener("change", function () {
+      var r = zenai.setProxyUrl(proxyIn.value);
+      if (!r.ok) toast(r.error, true);
+      paintProxy(zenai.getState());
+    });
+
+    /* --- ۴) مدل + بروزرسانی فهرست از سرور + بازگشت به پیش‌فرض --- */
     var mdlF = el("div", "zen-scan-field");
     mdlF.appendChild(el("label", null, "مدل هوش مصنوعی:"));
     var mdlRow = el("div", "zen-ai-row");
@@ -2376,86 +2344,110 @@
     mdlSel.dir = "ltr";
     var refreshBtn = el("button", "zen-scan-btn small");
     refreshBtn.type = "button";
-    refreshBtn.textContent = "🔄 بروزرسانی لیست مدل‌ها";
-    mdlRow.appendChild(mdlSel); mdlRow.appendChild(refreshBtn);
+    refreshBtn.textContent = "🔄 بروزرسانی لیست";
+    var resetBtn = el("button", "zen-scan-btn small");
+    resetBtn.type = "button";
+    resetBtn.textContent = "↺ پیش‌فرض";
+    resetBtn.title = "پاک کردن کش سرور و بازگشت فوری به فهرست پیش‌فرض آفلاین";
+    mdlRow.appendChild(mdlSel); mdlRow.appendChild(refreshBtn); mdlRow.appendChild(resetBtn);
     mdlF.appendChild(mdlRow);
     var mdlStatus = el("div", "zen-ai-status");
     mdlF.appendChild(mdlStatus);
     mdlF.appendChild(el("div", "zen-ai-note",
-      "فقط مدل‌های متنیِ نسل ۳ به بالا و دارای سهمیهٔ رایگان (خانوادهٔ Flash و Flash-Lite) در فهرست می‌آیند؛ با دکمهٔ بروزرسانی، مدل‌های جدید به‌صورت خودکار اضافه می‌شوند."));
+      "هنگام دریافت از سرور فقط مدل‌های متنیِ نسل ۳ به بالا با متد generateContent پذیرفته می‌شوند؛ نسخه‌های پولی/سازمانی (pro، ultra، enterprise…) و غیرمتنی/رسانه‌ای (image، veo، tts، embedding…) حذف می‌شوند. تکراری‌ها یک‌بار می‌آیند، مدل پیش‌فرض صدر و بقیه نزولی مرتب می‌شوند. اگر خروجی فیلترشده خالی باشد، فهرست فعلی دست‌نخورده می‌ماند."));
     card.appendChild(mdlF);
-
-    function fillModels(cache) {
+    function fillModels(st) {
       mdlSel.innerHTML = "";
-      cache.list.forEach(function (m) {
+      (st.list || []).forEach(function (m) {
         var o = el("option", null, m);
         o.value = m;
         mdlSel.appendChild(o);
       });
-      var cur = aiCfg().model;
-      if (cache.list.indexOf(cur) < 0) cur = cache.list[0];
-      mdlSel.value = cur;
-      aiSaveModel(mdlSel.value);
-      mdlStatus.textContent = cache.fallback
-        ? "فهرست پیش‌فرض — برای دریافت آخرین مدل‌ها دکمهٔ بروزرسانی را بزنید"
-        : (cache.list.length + " مدل آماده — آخرین بروزرسانی: " + fmtTime(cache.ts));
+      if (st.model) mdlSel.value = st.model;
+      mdlStatus.className = "zen-ai-status";
+      mdlStatus.textContent = st.listSource === "server"
+        ? (st.list.length + " مدل از سرور — آخرین بروزرسانی: " + fmtTime(st.listUpdatedAt))
+        : ("فهرست پیش‌فرض آفلاین (" + st.list.length + " مدل) — برای مدل‌های موجود در حساب خود 🔄 را بزنید");
     }
-    fillModels(aiModelsCache());
-    mdlSel.addEventListener("change", function () { aiSaveModel(mdlSel.value); toast("مدل ذخیره شد"); });
+    mdlSel.addEventListener("change", function () { zenai.setSelectedModel(mdlSel.value); });
     refreshBtn.addEventListener("click", function () {
-      var key = keyIn.value.trim();
-      if (!key) { toast("ابتدا کلید API را وارد کنید", true); keyIn.focus(); return; }
       refreshBtn.disabled = true;
       refreshBtn.textContent = "در حال دریافت…";
-      fetchGeminiModels(key).then(function (cache) {
-        fillModels(cache);
-        toast(cache.list.length + " مدل دریافت شد");
-      }).catch(function (e) {
-        toast(e.message || String(e), true);
-      }).then(function () {
-        refreshBtn.disabled = false;
-        refreshBtn.textContent = "🔄 بروزرسانی لیست مدل‌ها";
-      });
+      mdlStatus.className = "zen-ai-status";
+      mdlStatus.textContent = "در حال دریافت فهرست مدل‌ها از سرور…";
+      zenai.refreshAvailableModelsFromApi().then(function (r) {
+        if (r.ok) toast(r.message);
+        else { mdlStatus.className = "zen-ai-status zen-ai-bad"; mdlStatus.textContent = "✗ " + r.message; }
+      }).then(function () { refreshBtn.disabled = false; refreshBtn.textContent = "🔄 بروزرسانی لیست"; });
+    });
+    resetBtn.addEventListener("click", function () {
+      zenai.resetCatalogToDefaults();
+      toast("کش سرور پاک شد — بازگشت به فهرست پیش‌فرض");
     });
 
-    /* تست ارتباط واقعی با مدل انتخابی */
+    /* --- ۵) تست واقعی ارتباط با اندازه‌گیری دقیق latency --- */
     var testF = el("div", "zen-scan-field");
-    testF.appendChild(el("label", null, "تست ارتباط با مدل:"));
+    testF.appendChild(el("label", null, "تست واقعی ارتباط (App → [پروکسی] → مدل):"));
     var testRow = el("div", "zen-ai-row");
     var testBtn = el("button", "zen-scan-btn small");
     testBtn.type = "button";
     testBtn.textContent = "🔌 تست ارتباط";
     testRow.appendChild(testBtn);
     testF.appendChild(testRow);
-    var testOut = el("div", "zen-ai-status", "پیش از اسکن، برقراری ارتباط و اعتبار سهمیه را بررسی کنید.");
+    var testOut = el("div", "zen-ai-status", "پیام آزمایشی «Reply with OK» روی مسیر واقعی ارسال می‌شود و زمان رفت‌وبرگشت دقیق (میلی‌ثانیه) نشان داده می‌شود. در حالت پروکسی، خطای ۵۰۲ بیدارشدن سرور یک‌بار به‌طور خودکار تکرار می‌شود.");
     testF.appendChild(testOut);
     card.appendChild(testF);
     testBtn.addEventListener("click", function () {
-      var key = keyIn.value.trim(), model = mdlSel.value;
-      if (!key) { toast("ابتدا کلید API را وارد کنید", true); keyIn.focus(); return; }
-      if (!model) { toast("مدلی انتخاب نشده است", true); return; }
+      var st = zenai.getState();
+      if (st.mode === "DIRECT" && !st.hasKey) { toast("ابتدا کلید API را ذخیره کنید", true); keyIn.focus(); return; }
+      if (st.mode === "PROXY" && !zenai.pure.normalizeBaseUrl(st.proxyUrl).ok) { toast("ابتدا آدرس پروکسی معتبر ثبت کنید", true); proxyIn.focus(); return; }
       testBtn.disabled = true;
       testOut.className = "zen-ai-status";
-      testOut.textContent = "در حال ارسال پیام آزمایشی به " + model + " …";
-      var t0 = (window.performance && performance.now()) || Date.now();
-      geminiTest(key, model).then(function (res) {
-        var sec = (res.ms / 1000).toFixed(1);
-        testOut.className = "zen-ai-status zen-ai-ok";
-        testOut.textContent = "✓ ارتباط موفق — زمان: " + sec + " ثانیه — پاسخ مدل: «" + (res.text || "سلام") + "»";
-      }).catch(function (e) {
-        var sec = (((window.performance && performance.now()) || Date.now()) - t0) / 1000;
-        testOut.className = "zen-ai-status zen-ai-bad";
-        testOut.textContent = "✗ ارتباط ناموفق (پس از " + sec.toFixed(1) + " ثانیه): " + (e.message || String(e));
+      testOut.textContent = "در حال ارسال پیام آزمایشی به " + (mdlSel.value || st.model) + " …";
+      zenai.testConnection(mdlSel.value || st.model).then(function (res) {
+        if (res.ok) {
+          testOut.className = "zen-ai-status zen-ai-ok";
+          testOut.textContent = "✓ ارتباط موفق با " + res.model + " — زمان رفت‌وبرگشت: " + res.latencyMs + " میلی‌ثانیه (" + (res.latencyMs / 1000).toFixed(2) + " ثانیه)";
+        } else {
+          testOut.className = "zen-ai-status zen-ai-bad";
+          testOut.textContent = "✗ " + res.message + (res.httpCode ? " (HTTP " + res.httpCode + ")" : "");
+        }
       }).then(function () { testBtn.disabled = false; });
     });
 
-    /* حاشیهٔ سود قیمت فروش دیگر اینجا نیست — به کارت «تنظیمات فروش» در
-       صفحهٔ تنظیمات منتقل شده (buildSalesPanel). این کارت فقط تنظیمات AI دارد. */
+    /* --- ۶) اطلاعات مسیر فعال --- */
+    var infoF = el("div", "zen-ai-note");
+    card.appendChild(infoF);
+    function paintInfo(st) {
+      var b = zenai.baseInfo();
+      infoF.textContent = "مسیر فعال: " + b.mode + " → " + b.base +
+        " | مدل انتخابی: " + st.model + " | مدل پیش‌فرض: " + zenai.defaultModel +
+        " | نسخهٔ قواعد کاتالوگ: " + zenai.CATALOG_SCHEMA_VERSION;
+    }
 
     root.appendChild(card);
-    refreshKeyBadge();
-    keyIn.value = aiCfg().key;
-    refreshKeyBadge();
+
+    /* نقاشی همگام با وضعیت Reactive — هر تغییر از هر نقطهٔ برنامه اینجا اعمال می‌شود */
+    function paint(st) {
+      btnDirect.className = "zen-scan-mode" + (st.mode === "DIRECT" ? " on" : "");
+      btnProxy.className = "zen-scan-mode" + (st.mode === "PROXY" ? " on" : "");
+      paintModeHint(st);
+      refreshKeyBadge(st);
+      paintProxy(st);
+      fillModels(st);
+      paintInfo(st);
+      /* وضعیت تست زنده */
+      if (st.test && st.test.status !== "idle") {
+        if (st.test.status === "testing") testOut.className = "zen-ai-status", testOut.textContent = "در حال تست " + st.test.model + " …";
+        else if (st.test.status === "success") testOut.className = "zen-ai-status zen-ai-ok", testOut.textContent = "✓ ارتباط موفق با " + st.test.model + " — " + st.test.latencyMs + " میلی‌ثانیه";
+        else if (st.test.status === "error") testOut.className = "zen-ai-status zen-ai-bad", testOut.textContent = "✗ " + st.test.message;
+      }
+    }
+    btnDirect.addEventListener("click", function () { zenai.setMode("DIRECT"); });
+    btnProxy.addEventListener("click", function () { zenai.setMode("PROXY"); });
+    zenai.ready.then(function () { paint(zenai.getState()); });
+    zenai.subscribe(function (st) { paint(st); });
+    paint(zenai.getState());
     return card;
   }
 
