@@ -7,7 +7,7 @@ const PRECACHE = [
   "/zenbalance-web/offline.html",
   "/zenbalance-web/manifest.json",
   "/zenbalance-web/zen-modern.css",
-  "/zen-ai.js",
+  "/zenbalance-web/zen-ai.js",
   "/zenbalance-web/zen-ui.js",
   "/zenbalance-web/icons/icon-192.png",
   "/zenbalance-web/icons/icon-512.png",
