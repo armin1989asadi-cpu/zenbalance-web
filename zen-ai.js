@@ -42,6 +42,11 @@
   var ATTACH_MAX_TEXT_CHARS = 35000;
   var IMAGE_MAX_SIDE = 1280;
   var IMAGE_JPEG_QUALITY = 0.82;
+  /* کیفیت بالاتر مخصوص اسکن فاکتور — متن فارسیِ نام کالا در ۱۲۸۰px ناخوانا می‌شد
+     و مدل ستون نام را اشتباه می‌نوشت؛ اعداد بولد سالم می‌ماندند. */
+  var IMAGE_MAX_SIDE_SCAN = 2048;
+  var IMAGE_JPEG_QUALITY_SCAN = 0.92;
+  Z.SCAN_IMAGE_PRESETS = { maxSide: IMAGE_MAX_SIDE_SCAN, quality: IMAGE_JPEG_QUALITY_SCAN };
 
   var CHUNK_THROTTLE_MS = 130;         /* نرخ بروزرسانی UI استریم */
   var RETRY_DELAYS_MS = [1500, 3000];  /* تاخیرهای افزایشی تلاش مجدد */
@@ -1379,9 +1384,11 @@
       img.src = url;
     });
   }
-  Z.prepareImageBlob = function (blob, name) {
+  Z.prepareImageBlob = function (blob, name, opts) {
+    var maxSide = Number(opts && opts.maxSide) || IMAGE_MAX_SIDE;
+    var quality = (opts && opts.quality != null) ? Number(opts.quality) : IMAGE_JPEG_QUALITY;
     return imageToCanvas(blob).then(function (im) {
-      var scale = Math.min(1, IMAGE_MAX_SIDE / Math.max(im.w, im.h));
+      var scale = Math.min(1, maxSide / Math.max(im.w, im.h));
       var cw = Math.max(1, Math.round(im.w * scale)), ch = Math.max(1, Math.round(im.h * scale));
       var c = document.createElement("canvas");
       c.width = cw; c.height = ch;
@@ -1396,17 +1403,18 @@
             var bytes = new Uint8Array(ab);
             res({ name: name || "تصویر", mime: "image/jpeg", bytes: bytes.length, base64: bytesToB64(bytes), width: cw, height: ch });
           }).catch(rej);
-        }, "image/jpeg", IMAGE_JPEG_QUALITY);
+        }, "image/jpeg", quality);
       });
     });
   };
-  Z.prepareImageDataUrl = function (dataUrl, name) {
-    /* برای اسکن: ورودی dataURL پیش‌پردازش‌شده — همان قواعد ۱۲۸۰px/JPEG-۸۲ */
+  Z.prepareImageDataUrl = function (dataUrl, name, opts) {
+    /* برای اسکن: ورودی dataURL پیش‌پردازش‌شده — پیش‌فرض ۱۲۸۰px/JPEG-۸۲؛
+       مسیر اسکن فاکتور با opts={maxSide:2048,quality:0.92} کیفیت بالاتر می‌گیرد */
     var m = /^data:([^;]+);base64,(.*)$/.exec(String(dataUrl || ""));
     if (!m) return Promise.reject(new Error("dataURL نامعتبر است"));
     var bytes = b64ToBytes(m[2]);
     var blob = new Blob([bytes], { type: m[1] });
-    return Z.prepareImageBlob(blob, name || "تصویر اسکن");
+    return Z.prepareImageBlob(blob, name || "تصویر اسکن", opts);
   };
   function csvToMarkdown(text) {
     var lines = String(text || "").split(/\r?\n/).filter(function (l) { return l.trim() !== ""; }).slice(0, 400);

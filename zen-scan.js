@@ -1714,7 +1714,11 @@
     prog.style.display = "none";
     var progBar = el("div", "zen-scan-progress-bar");
     var progText = el("div", "zen-scan-progress-text", "");
-    prog.appendChild(progBar); prog.appendChild(progText);
+    var progCancel = el("button", "zen-scan-btn zen-scan-cancelbtn", "✕ لغو اسکن");
+    progCancel.type = "button";
+    progCancel.style.display = "none";
+    progCancel.addEventListener("click", function () { scanCancel(); });
+    prog.appendChild(progBar); prog.appendChild(progText); prog.appendChild(progCancel);
     sheet.appendChild(prog);
 
     var body = el("div", "zen-scan-body");
@@ -1722,7 +1726,7 @@
 
     o.addEventListener("click", function (e) { if (e.target === o) closeScanner(); });
     document.body.appendChild(o);
-    return { ov: o, sheet: sheet, body: body, prog: prog, progBar: progBar, progText: progText };
+    return { ov: o, sheet: sheet, body: body, prog: prog, progBar: progBar, progText: progText, progCancel: progCancel };
   }
 
   function setProgress(text, pct) {
@@ -1733,8 +1737,37 @@
     ui.progBar.style.width = (pct == null ? 8 : Math.max(4, Math.min(100, pct))) + "%";
   }
 
+  /* ---------- کنترل لغو اسکن — دکمهٔ «لغو» در حین اسکن + توقف واقعی کار ----------
+     هر اسکن با scanBegin یک شناسهٔ نوبت (seq) می‌گیرد؛ لغو، نوبت را باطل می‌کند،
+     درخواست HTTP جاری با AbortController قطع می‌شود و حلقهٔ صفحات بعدی ادامه
+     پیدا نمی‌کند. بستن پنجرهٔ اسکن هم اسکن جاری را لغو می‌کند. */
+  var scanCtl = { seq: 0, active: false, aborter: null };
+  function scanBegin() {
+    scanCtl.seq++;
+    scanCtl.active = true;
+    scanCtl.aborter = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    setScanCancelVisible(true);
+    return scanCtl.seq;
+  }
+  function scanActive(seq) { return scanCtl.active && scanCtl.seq === seq; }
+  function scanSignal(seq) { return (scanActive(seq) && scanCtl.aborter) ? scanCtl.aborter.signal : null; }
+  function scanEnd(seq) { if (scanCtl.seq === seq) { scanCtl.active = false; setScanCancelVisible(false); } }
+  function scanCancel(silent) {
+    if (!scanCtl.active) return false;
+    scanCtl.active = false;
+    scanCtl.seq++;
+    if (scanCtl.aborter) { try { scanCtl.aborter.abort(); } catch (e) {} }
+    setProgress(null);
+    setScanCancelVisible(false);
+    if (!silent) toast("اسکن لغو شد", true);
+    if (ui) renderPicker();
+    return true;
+  }
+  function setScanCancelVisible(v) { if (ui && ui.progCancel) ui.progCancel.style.display = v ? "" : "none"; }
+
   /* ---------- صفحهٔ ۱: انتخاب تصویر ---------- */
   function renderPicker() {
+    if (!ui) return; /* پنجره بسته شده — رندر بدون پنجره ممنوع */
     var b = ui.body;
     b.innerHTML = "";
     state.images.forEach(function (im, i) {
@@ -1943,14 +1976,22 @@
   /* ---------- اجرای OCR روی همهٔ تصاویر ---------- */
   function runScan() {
     if (!state.images.length) return Promise.resolve();
+    if (scanCtl.active) { toast("یک اسکن در حال اجراست — ابتدا آن را لغو کنید", true); return Promise.resolve(); }
+    var seq = scanBegin();
+    var job = (state.mode === "cloud") ? runScanCloud(seq) : runScanLocal(seq);
+    return job.then(function (r) { scanEnd(seq); return r; }, function (e) { scanEnd(seq); throw e; });
+  }
+
+  function runScanLocal(seq) {
     /* موتور انتخابی کاربر: ابری (Gemini) یا محلی (آفلاین) — دو مسیر کاملاً مجزا */
-    if (state.mode === "cloud") return runScanCloud();
     return ensurePpOcr(function (t) { setProgress(t, 6); })
       .catch(function () { return null; })
       .then(function (engine) {
-        if (!engine) return runScanTesseract();
+        if (!scanActive(seq)) return null;
+        if (!engine) return runScanTesseract(seq);
         var allRows = [], allWords = [], i = 0;
         function next() {
+          if (!scanActive(seq)) return Promise.resolve();
           if (i >= state.images.length) return Promise.resolve();
           var img = state.images[i];
           i++;
@@ -1960,6 +2001,7 @@
           return engine.recognize(img.canvas, function (done, total) {
             setProgress("بازشناسی متن " + done + "/" + total + "…", base + span * (0.15 + 0.8 * done / Math.max(1, total)));
           }).then(function (words) {
+            if (!scanActive(seq)) return null;
             var parsed = parseWordsToRows(words, img.canvas.width);
             allWords = allWords.concat(words);
             try { window.__zenWords = allWords; window.__zenParseDbg = parsed.debug; } catch (e) {}
@@ -1967,6 +2009,7 @@
             if (parsed.itemCount != null) state.itemCount = parsed.itemCount;
             setProgress("بازیابی هوشمند اعداد و راستی‌آزمایی جبری…", base + span * 0.96);
             return enrichRows(parsed.rows, img.canvas, engine).then(function (fixed) {
+              if (!scanActive(seq)) return null;
               allRows = allRows.concat(fixed);
               try { window.__zenEnrichDebug = fixed; } catch (e) {}
               return next();
@@ -1974,6 +2017,7 @@
           });
         }
         return next().then(function () {
+          if (!scanActive(seq)) return null;
           /* متن خام برای نمایش/پشتیبان — خط‌بندی با همان لنگرها */
           try {
             var ls = groupLines(allWords);
@@ -1991,6 +2035,7 @@
           setProgress("تطبیق کالاها با انبار…", 94);
           return loadContext();
         }).then(function () {
+          if (!scanActive(seq)) return null;
           var rows = allRows.map(function (r) { return buildRow(r); });
           matchRows(rows);
           state.rows = rows;
@@ -2005,17 +2050,18 @@
       });
   }
 
-  function runScanTesseract() {
-    if (!state.images.length) return Promise.resolve();
+  function runScanTesseract(seq) {
     return ensureOcr(function (t) { setProgress(t, 10); }).then(function (worker) {
       var allRows = [], allText = "";
       var i = 0;
       function next() {
+        if (!scanActive(seq)) return Promise.resolve();
         if (i >= state.images.length) return Promise.resolve();
         var img = state.images[i];
         i++;
         setProgress("شناسایی صفحهٔ " + i + " از " + state.images.length + "…", 10 + (i / state.images.length) * 80);
         return worker.recognize(img.canvas).then(function (res) {
+          if (!scanActive(seq)) return null;
           var d = res && res.data ? res.data : {};
           allText += (d.text || "") + "\n";
           var parsed = parseInvoiceText(d.text || "");
@@ -2029,10 +2075,12 @@
         });
       }
       return next().then(function () {
+        if (!scanActive(seq)) return null;
         state.rawText = allText;
         setProgress("تطبیق کالاها با انبار…", 92);
         return loadContext();
       }).then(function () {
+        if (!scanActive(seq)) return null;
         var rows = allRows.map(function (r) { return buildRow(r); });
         matchRows(rows);
         state.rows = rows;
@@ -2056,7 +2104,10 @@
     "خروجی فقط و فقط JSON با این ساختار باشد:",
     '{"items":[{"name":"نام کامل کالا","qty":0,"unit_price":0,"total":0}],"invoice_total":0}',
     "قواعد:",
-    "- name: دقیقاً همان حروف چاپ‌شده با فاصله‌های واقعی؛ اصلاح املایی و تغییر نکن و کد کالا را در نام نیاور.",
+    "- name: نام کالا را حرف‌به‌حرف و کلمه‌به‌کلمه دقیقاً همان‌طور که در تصویر چاپ شده کپی کن؛ هیچ کلمه‌ای را کم یا زیاد نکن و خلاصه‌سازی، ترجمه، فینگلیش‌نویسی یا بازنویسی از حفظ نکن.",
+    "- نام را از ستون متنی «شرح کالا/نام کالا/جنس» جدول بردار (در فاکتورهای فارسی معمولاً سمت راستِ جدول است)؛ هرگز کد کالا، بارکد یا شمارهٔ ردیف را داخل name ننویس و نام را با آن‌ها میکس نکن.",
+    "- حروف مشابه فارسی را با دقت از هم تشخیص بده (ی/ئ، ک/گ، م/ن، و/ر، ب/پ/ت، ح/خ/ج، س/ص/ث)؛ اعراب و نویسه‌های زائد را حذف کن و بین کلمات فقط یک فاصله بگذار؛ کلمات یک نام هرگز به هم نچسبند.",
+    "- اگر نام چندکلمه‌ای است، همهٔ کلماتش را کامل بیاور؛ نام را کوتاه یا طولانی نکن.",
     "- اعداد را فقط با رقم لاتین بنویس (ارقام فارسی/عربی را تبدیل کن) و جداکنندهٔ هزارگان را حذف کن.",
     "- qty فقط مقدار ستون «تعداد»؛ unit_price فقط ستون «فی/قیمت واحد»؛ total فقط ستون «مبلغ کل/مبلغ».",
     "- اگر ستونی برای یک ردیف در فاکتور نیست، null بگذار؛ هیچ مقداری از ستون دیگر کپی نکن.",
@@ -2076,15 +2127,17 @@
     return data;
   }
 
-  function runScanCloud() {
+  function runScanCloud(seq) {
     var zenai = window.ZenAI;
     if (!zenai) {
       toast("لایهٔ ارتباط با هوش مصنوعی بارگیری نشده است — صفحه را بروزرسانی کنید", true);
       return Promise.resolve();
     }
     return zenai.ready.then(function () {
+      if (!scanActive(seq)) return null;
       return zenai.validateConnectionReady();
     }).then(function (ready) {
+      if (!scanActive(seq)) return null;
       if (!ready.ok) {
         toast(ready.message, true);
         if (window.zenOpenAiSettings) window.zenOpenAiSettings();
@@ -2094,15 +2147,18 @@
       var model = st.model || zenai.defaultModel;
       setProgress("بارگیری انبار و آماده‌سازی ارسال به مدل " + model + "…", 8);
       return loadContext().then(function () {
+        if (!scanActive(seq)) return null;
         var allRows = [];
         var n = state.images.length;
         var chain = Promise.resolve();
         state.images.forEach(function (im, idx) {
           chain = chain.then(function () {
+            if (!scanActive(seq)) return null;
             var base = 10 + (idx / n) * 72;
-            setProgress("آماده‌سازی تصویر صفحهٔ " + (idx + 1) + " از " + n + " (فشرده‌سازی ۱۲۸۰px/JPEG)…", base + 8);
-            /* پایپلاین پیوست مطابق معماری: محدود به ۱۲۸۰px و JPEG کیفیت ۸۲ */
-            return zenai.prepareImageDataUrl(im.dataUrl, "فاکتور-" + (idx + 1) + ".jpg").then(function (img) {
+            setProgress("آماده‌سازی تصویر صفحهٔ " + (idx + 1) + " از " + n + " (فشرده‌سازی ۲۰۴۸px/JPEG)…", base + 8);
+            /* پایپلاین پیوست اسکن: تفکیک‌پذیری بالا برای خوانایی متن فارسیِ نام کالا */
+            return zenai.prepareImageDataUrl(im.dataUrl, "فاکتور-" + (idx + 1) + ".jpg", zenai.SCAN_IMAGE_PRESETS || { maxSide: 2048, quality: 0.92 }).then(function (img) {
+              if (!scanActive(seq)) return null;
               setProgress("ارسال صفحهٔ " + (idx + 1) + " به " + model + " و انتظار برای پاسخ…", base + 16);
               return zenai.generateContent({
                 model: model,
@@ -2110,9 +2166,12 @@
                 attachments: [img],
                 jsonMode: true,
                 temperature: 0.0,
-                maxOutputTokens: 8192
+                maxOutputTokens: 8192,
+                signal: scanSignal(seq)
               });
             }).then(function (r) {
+              if (!scanActive(seq)) return null;
+              if (r && r.cancelled) return null; /* لغو شده — بی‌صدا تمام کن */
               if (!r.ok) {
                 toast("خطای موتور ابری: " + r.message, true);
                 return;
@@ -2143,6 +2202,7 @@
           });
         });
         return chain.then(function () {
+          if (!scanActive(seq)) return null;
           state.rawText = "";
           if (!allRows.length) {
             setProgress(null);
@@ -2159,6 +2219,7 @@
         });
       });
     }).catch(function (e) {
+      if (!scanActive(seq)) return null; /* لغو شده — خطای Abort را نشان نده */
       setProgress(null);
       toast("خطای موتور ابری: " + (e && e.message ? e.message : e), true);
       renderPicker();
@@ -2262,12 +2323,16 @@
     keyHead.appendChild(keyBadge);
     keyF.appendChild(keyHead);
     var keyRow = el("div", "zen-ai-row");
+    /* فیلد همیشه قابل تایپ است — readonly + حذف آن در focus با نگهبان کیبورد
+       (kbGuard در index.html) تداخل داشت: focusin روی فیلد readonly کور بود و
+       بلافاصله blur می‌کرد ⇒ فیلد عملاً قفل می‌شد. جلوگیری از autofill با
+       autocomplete=new-password انجام می‌شود، نه با readonly. */
     var keyIn = el("input", "zen-scan-in");
     keyIn.type = "password";
     keyIn.dir = "ltr";
-    keyIn.autocomplete = "off";
+    keyIn.autocomplete = "new-password";
+    keyIn.spellcheck = false;
     keyIn.setAttribute("name", "zen-ai-key");
-    keyIn.setAttribute("readonly", "readonly");
     keyIn.placeholder = "AIza… — کلید رایگان از aistudio.google.com/app/apikey";
     var keySave = el("button", "zen-scan-btn small");
     keySave.type = "button";
@@ -2284,14 +2349,13 @@
       keyBadge.textContent = st.hasKey ? "ذخیره شده ✓ (رمزنگاری‌شده)" : "ثبت نشده ✗";
       keyBadge.className = "zen-ai-status " + (st.hasKey ? "zen-ai-ok" : "zen-ai-bad");
     }
-    keyIn.addEventListener("focus", function () { keyIn.removeAttribute("readonly"); });
-    keyIn.addEventListener("blur", function () { if (!keyIn.value) keyIn.setAttribute("readonly", "readonly"); });
+    keyIn.addEventListener("focus", function () { try { keyIn.select(); } catch (e) {} });
     keySave.addEventListener("click", function () {
       var v = keyIn.value.trim();
       if (!v) { toast("ابتدا کلید را وارد کنید", true); keyIn.focus(); return; }
       keySave.disabled = true;
       zenai.setKey(v).then(function (ok) {
-        if (ok) { keyIn.value = ""; keyIn.setAttribute("readonly", "readonly"); toast("کلید با رمزنگاری AES-256 ذخیره شد ✓"); }
+        if (ok) { keyIn.value = ""; keyIn.blur(); toast("کلید با رمزنگاری AES-256 ذخیره شد ✓"); }
         else toast("ذخیرهٔ کلید ناموفق بود — مخزن امن در دسترس نیست", true);
       }).then(function () { keySave.disabled = false; });
     });
@@ -2575,6 +2639,7 @@
 
   /* ---------- صفحهٔ ۲: جدول بازبینی و ثبت ---------- */
   function renderReview() {
+    if (!ui) return; /* پنجره بسته شده — رندر بدون پنجره ممنوع */
     var b = ui.body;
     b.innerHTML = "";
 
@@ -2870,6 +2935,7 @@
 
   /* ---------- نمایش متن خام ---------- */
   function renderRaw() {
+    if (!ui) return; /* پنجره بسته شده — رندر بدون پنجره ممنوع */
     var b = ui.body;
     b.innerHTML = "";
     var pre = el("pre", "zen-scan-raw");
@@ -3014,6 +3080,8 @@
     else renderPicker();
   }
   function closeScanner() {
+    /* بستن پنجره در حین اسکن = لغو اسکن (درخواست HTTP قطع و حلقه متوقف می‌شود) */
+    scanCancel(true);
     if (ui) { ui.ov.remove(); ui = null; }
   }
 

@@ -994,6 +994,12 @@ html:not(.zen-modern) .zen-scan-btn:hover{background:#2a3153}
 .zen-scan-btn:active{transform:scale(.99)}
 .zen-scan-btn:disabled{opacity:.5;cursor:not-allowed}
 .zen-scan-btn.small{width:auto;display:inline-block;padding:9px 14px;font-size:12px;border-radius:10px}
+/* دکمهٔ «لغو اسکن» — هنگام اجرای اسکن در نوار پیشرفت نشان داده می‌شود */
+.zen-scan-cancelbtn{
+  width:auto;display:block;margin:10px 0 0;padding:10px 18px;font-size:13px;border-radius:10px;
+  background:#dc2626 !important;border-color:#dc2626 !important;color:#fff !important;
+}
+.zen-scan-cancelbtn:hover{background:#b91c1c !important}
 .zen-scan-primary{background:#2563eb !important;border-color:#2563eb !important;color:#fff !important}
 .zen-scan-primary:hover{background:#1d4fd8 !important}
 .zen-scan-go{background:#059669 !important;border-color:#059669 !important;color:#fff !important}
