@@ -316,7 +316,7 @@
       return decode(out.data, Treal, C);
     }
 
-    async function recognize(src, onProgress) {
+    async function recognize(src, onProgress, isCancelled) {
       await prepare();
       var rgba, sw, sh;
       if (src && src.width && src.height && src.data && (src.data instanceof Uint8Array || src.data instanceof Uint8ClampedArray)) {
@@ -340,6 +340,10 @@
       boxes.sort(function (a, b) { return (a[1] - b[1]) || (b[0] - a[0]); });
       var words = [];
       for (var i = 0; i < boxes.length; i++) {
+        /* لغو هم‌زمان: بین جعبه‌ها بررسی می‌شود تا CPU بیهوده نسوزاند */
+        if (typeof isCancelled === "function" && isCancelled()) {
+          var ce = new Error("scan-cancelled"); ce.zenCancel = true; throw ce;
+        }
         var b = boxes[i];
         var X0 = Math.max(0, Math.floor(b[0] * sx) + 1), Y0 = Math.max(0, Math.floor(b[1] * sy) - 2);
         var X1 = Math.min(sw, Math.ceil(b[2] * sx) - 1), Y1 = Math.min(sh, Math.ceil(b[3] * sy) + 2);

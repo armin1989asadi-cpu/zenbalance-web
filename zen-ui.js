@@ -16,6 +16,7 @@
      به‌عنوان نسخهٔ پشتیبان و idempotent تکرار می‌شود. */
   if (!window.__zenKbGuard) {
     window.__zenKbGuard = 1;
+    window.__zenAllowFocus = null;
     (function () {
       /* فقط روی دستگاه‌های لمسی اجرا شود؛ در دسکتاپ ناوبری با Tab و کلیک
          موس دست‌نخورده می‌ماند. */
@@ -48,8 +49,19 @@
       document.addEventListener("focusin", function (e) {
         var el = e.target;
         if (!editable(el)) return;
-        /* لمس مستقیم خود کاربر روی همین فیلد → کیبورد مجاز است */
-        if (Date.now() - lastTapAt < 900 &&
+        /* فوکوسِ برنامه‌ایِ هدف‌مند (پس از خطای اعتبارسنجی و…) مجاز است */
+        if (window.__zenAllowFocus &&
+            (el === window.__zenAllowFocus ||
+             (window.__zenAllowFocus.contains && window.__zenAllowFocus.contains(el)))) {
+          window.__zenAllowFocus = null;
+          lastTapAt = Date.now(); lastTapEl = el;
+          return;
+        }
+        /* لمس مستقیم خود کاربر روی همین فیلد → کیبورد مجاز است
+           (پنجرهٔ ۱۶۰۰ms — در WebViewهای کندِ دستگاه ضعیف، فاصلهٔ
+            pointerdown تا focusin گاهی از ۹۰۰ms فراتر می‌رفت و فیلد
+            قفل می‌شد) */
+        if (Date.now() - lastTapAt < 1600 &&
             (el === lastTapEl || (lastTapEl && lastTapEl.contains && lastTapEl.contains(el)))) return;
         /* فوکوسِ برنامه‌ای/خودکار → بلافاصله لغو تا کیبورد باز نشود */
         try { el.blur(); } catch (x) {}
@@ -288,6 +300,10 @@
   }
 
   function showFirstRunSheet() {
+    /* گارد تکرار — هر mutation وقتی storage خالی است تایمر می‌سازد؛ بدون این
+       گارد چندین شیت روی هم انباشته می‌شد */
+    if (showFirstRunSheet._shown) return;
+    showFirstRunSheet._shown = true;
     var ov = document.createElement("div");
     ov.id = "zen-ui-sheet-overlay";
     ov.className = "zen-ui-sheet-overlay";
@@ -350,6 +366,8 @@
     var a = getAccessInfo();
     if (a.role === "admin") return 3;
     if (key === "dashboard" || key === "change-password") return 3;
+    /* هم‌راستا با نقشهٔ مجوز خود باندل: ثبت سریع فروش با مجوز inv-sell کنترل می‌شود */
+    if (key === "quick-sell") key = "inv-sell";
     return Number((a.access || {})[key] || 0);
   }
   function moduleAllowed(key) { return accessLevel(key) >= 1; }
@@ -761,7 +779,7 @@
     x.className = "zen-ui-menu-close";
     x.setAttribute("aria-label", "بستن");
     x.appendChild(ICONS.close[0]());
-    x.addEventListener("click", function () { ov.remove(); });
+    x.addEventListener("click", function () { closeSheet(); });
     head.appendChild(ttl);
     head.appendChild(x);
     sheet.appendChild(head);
@@ -781,10 +799,14 @@
     }
 
     ov.appendChild(sheet);
-    ov.addEventListener("click", function () { ov.remove(); });
-    document.addEventListener("keydown", function esc(e) {
-      if (e.key === "Escape") { ov.remove(); document.removeEventListener("keydown", esc); }
-    });
+    function closeSheet() {
+      document.removeEventListener("keydown", esc);
+      if (ov.isConnected) ov.remove();
+    }
+    var esc = function (e) { if (e.key === "Escape") closeSheet(); };
+    document.addEventListener("keydown", esc);
+    ov.__zenClose = closeSheet; /* برای زنجیرهٔ Back اندروید (window.__zenBack) */
+    ov.addEventListener("click", function () { closeSheet(); });
     return { ov: ov, sheet: sheet, listWrap: listWrap, search: search };
   }
 
@@ -805,7 +827,7 @@
     b.addEventListener("click", function () {
       closePops();
       var s = document.querySelectorAll(".zen-ui-menu-overlay");
-      for (var i = 0; i < s.length; i++) s[i].remove();
+      for (var i = 0; i < s.length; i++) { if (s[i].__zenClose) s[i].__zenClose(); else s[i].remove(); }
       onClick();
     });
     return b;
@@ -813,7 +835,7 @@
 
   function closeAllSheets() {
     var s = document.querySelectorAll(".zen-ui-menu-overlay");
-    for (var i = 0; i < s.length; i++) s[i].remove();
+    for (var i = 0; i < s.length; i++) { if (s[i].__zenClose) s[i].__zenClose(); else s[i].remove(); }
   }
 
   function extractAsideMenu() {
@@ -926,6 +948,16 @@
       listWrap.appendChild(sec);
     });
 
+    /* ZenLink v20 — گروه «مرتبط با همین بخش»: پیوندهای بین‌بخشیِ واقعیِ
+       بخش فعلی (فروش → دریافت/پیش‌فاکتور/فروش به تفکیک کالا؛ خرید → اسکن/ورود
+       کالا؛ کالاها → کاردکس/کم‌موجود و…) — جایگزین گزینه‌های تکراریِ همان صفحه */
+    try {
+      if (window.zenMenuContextGroup) {
+        var cg = window.zenMenuContextGroup(menuItemRow, norm);
+        if (cg) listWrap.appendChild(cg);
+      }
+    } catch (eCg) {}
+
     /* پانوشت: تنظیمات پوسته */
     var foot = document.createElement("div");
     foot.className = "zen-ui-menu-group zen-ui-menu-foot";
@@ -944,7 +976,8 @@
     }
     foot.appendChild(menuItemRow("اسکن فاکتور خرید", "تبدیل تصویر فاکتور به ورود انبار", function () {
       ui.ov.remove();
-      window.zenOpenScanner();
+      if (typeof window.zenOpenScanner === "function") window.zenOpenScanner();
+      else showToast("موتور اسکن بارگیری نشده — صفحه را بروزرسانی کنید");
     }));
     foot.appendChild(menuItemRow("شخصی‌سازی نوار پایین", "انتخاب و ترتیب گزینه‌ها", function () {
       openNavCustomizer();
@@ -1267,7 +1300,11 @@
     function renderList() {
       while (listWrap.firstChild) listWrap.removeChild(listWrap.firstChild);
       if (cfg.mode === "smart") {
-        var sm = smartItems();
+        /* ZenLink v20 — پیوندهای واقعاً مرتبط با هر بخش (نه تکرار دکمه‌های
+           همان صفحه)، فیلترشده با مجوز کاربر؛ fallback: فهرست قدیمی smartItems */
+        var sm = null;
+        try { sm = window.zenSmartItemsExt ? window.zenSmartItemsExt(detectSection()) : null; } catch (eExt) { sm = null; }
+        if (!sm || !sm.items || !sm.items.length) sm = smartItems();
         var cap = document.createElement("div");
         cap.className = "zen-fab-pop-cap";
         cap.textContent = SECTION_NAMES[sm.sec] ? ("این بخش: " + SECTION_NAMES[sm.sec]) : "";
@@ -1287,7 +1324,11 @@
           listWrap.appendChild(cap2);
         }
         cfg.items.forEach(function (label) {
-          listWrap.appendChild(menuItemRow(label, null, function () { runAction(label); }));
+          listWrap.appendChild(menuItemRow(label, null, function () {
+            /* گزینه‌های سریع ZenLink (کالای جدید سریع/شخص جدید سریع) */
+            try { if (window.zenQuickAction && window.zenQuickAction(label)) return; } catch (eQa) {}
+            runAction(label);
+          }));
         });
       }
     }
@@ -1297,10 +1338,14 @@
     /* منو دقیقاً در امتدادِ همان‌جایی که آیکون شناور قرار دارد باز می‌شود
        (نه یک جایگاه ثابت): بالا یا پایین دکمه + تراز افقی با دکمه */
     try { pop.style.visibility = "hidden"; } catch (e0) {}
-    ov.addEventListener("click", function () { ov.remove(); });
-    document.addEventListener("keydown", function esc(e) {
-      if (e.key === "Escape") { ov.remove(); document.removeEventListener("keydown", esc); }
-    });
+    function closeFabPop() {
+      document.removeEventListener("keydown", esc2);
+      if (ov.isConnected) ov.remove();
+    }
+    ov.__zenClose = closeFabPop; /* برای زنجیرهٔ Back اندروید */
+    ov.addEventListener("click", function () { closeFabPop(); });
+    var esc2 = function (e) { if (e.key === "Escape") closeFabPop(); };
+    document.addEventListener("keydown", esc2);
     document.body.appendChild(ov);
     try {
       var mg = 10, gp = 10;
@@ -1339,6 +1384,12 @@
     ui.sheet.appendChild(hint);
 
     var catalog = buildCatalog();
+    /* گزینه‌های سریع ZenLink در کاتالوگ شخصی‌سازی هم */
+    try {
+      if (window.zenCatalogExtras) window.zenCatalogExtras().forEach(function (t) {
+        if (catalog.indexOf(t) < 0) catalog.push(t);
+      });
+    } catch (eEx) {}
     var list = cfg.items.slice();
 
     function commit() {
@@ -1474,25 +1525,33 @@
       if (amk2 && !moduleAllowed(amk2)) hidden = true;
       b.style.display = hidden ? "none" : "";
     });
-    Array.prototype.slice.call(panel.querySelectorAll("[data-zen-qa-extra]")).forEach(function (b) { b.remove(); });
-    if (cfg.extra.length) {
-      var grid = qaTitle.nextElementSibling;
-      var target = (grid && grid.tagName === "DIV" && grid.className.indexOf("grid") >= 0) ? grid : panel;
-      cfg.extra.forEach(function (label) {
-        var b = document.createElement("button");
-        b.type = "button";
-        b.className = "flex items-center gap-2 rounded-lg border px-3 py-2.5 text-sm hover:bg-muted transition-colors text-right";
-        b.setAttribute("data-zen-qa-extra", label);
-        var ic = document.createElement("span");
-        ic.className = "text-lg";
-        ic.textContent = "✦";
-        b.appendChild(ic);
-        var sp = document.createElement("span");
-        sp.textContent = " " + label;
-        b.appendChild(sp);
-        b.addEventListener("click", function () { runAction(label); });
-        target.appendChild(b);
-      });
+    /* گزینه‌های اضافه فقط وقتی با پیکربندی فرق دارند بازسازی می‌شوند —
+       حذف/افزودن همیشه‌شمول، حلقهٔ بی‌پایان MutationObserver می‌ساخت */
+    var extras = Array.prototype.slice.call(panel.querySelectorAll("[data-zen-qa-extra]"));
+    var extrasSame = extras.length === cfg.extra.length && extras.every(function (b, idx) {
+      return norm(b.getAttribute("data-zen-qa-extra") || "") === norm(cfg.extra[idx]);
+    });
+    if (!extrasSame) {
+      extras.forEach(function (b) { b.remove(); });
+      if (cfg.extra.length) {
+        var grid = qaTitle.nextElementSibling;
+        var target = (grid && grid.tagName === "DIV" && grid.className.indexOf("grid") >= 0) ? grid : panel;
+        cfg.extra.forEach(function (label) {
+          var b = document.createElement("button");
+          b.type = "button";
+          b.className = "flex items-center gap-2 rounded-lg border px-3 py-2.5 text-sm hover:bg-muted transition-colors text-right";
+          b.setAttribute("data-zen-qa-extra", label);
+          var ic = document.createElement("span");
+          ic.className = "text-lg";
+          ic.textContent = "✦";
+          b.appendChild(ic);
+          var sp = document.createElement("span");
+          sp.textContent = " " + label;
+          b.appendChild(sp);
+          b.addEventListener("click", function () { runAction(label); });
+          target.appendChild(b);
+        });
+      }
     }
   }
 
@@ -1953,18 +2012,26 @@
       if (!t) return;
       var key = b.getAttribute("data-zen-mod") || LABEL2KEY[t];
       if (!key) {
-        if (b.getAttribute("data-zen-orig-label")) { b.textContent = b.getAttribute("data-zen-orig-label"); b.removeAttribute("data-zen-orig-label"); b.removeAttribute("data-zen-mod"); }
+        var origL = b.getAttribute("data-zen-orig-label");
+        if (origL && norm(b.textContent) !== norm(origL)) {
+          b.textContent = origL;
+        }
+        b.removeAttribute("data-zen-orig-label");
+        b.removeAttribute("data-zen-mod");
         return;
       }
       if (!b.getAttribute("data-zen-orig-label")) b.setAttribute("data-zen-orig-label", MODULE_LABEL[key] || t);
       var orig = b.getAttribute("data-zen-orig-label");
-      if (labels[key] && norm(labels[key]) !== orig) b.textContent = labels[key];
-      else b.textContent = orig;
+      /* نوشتن مشروط — textContent همیشه‌نویس، حلقهٔ بی‌پایان MutationObserver
+         می‌ساخت (عامل اصلی «قفل شدن» رابط، لرزش و مصرف باتری) */
+      var want = (labels[key] && norm(labels[key]) !== orig) ? labels[key] : orig;
+      if (norm(b.textContent) !== norm(want)) b.textContent = want;
       b.setAttribute("data-zen-mod", key);
       var li = b.closest("li");
       var hide = !admin && hidden.indexOf(key) >= 0;
-      if (li) li.style.display = hide ? "none" : "";
-      else b.style.display = hide ? "none" : "";
+      var disp = hide ? "none" : "";
+      if (li) { if (li.style.display !== disp) li.style.display = disp; }
+      else if (b.style.display !== disp) b.style.display = disp;
     });
   }
   /* عنوان تب‌های باز */

@@ -182,7 +182,11 @@
     if (mk && !allowed(mk)) return false;
     if (label === "کالای جدید (سریع)" && !window.zenQuickAddProduct) return false;
     if (label === "شخص جدید (سریع)" && !window.zenQuickAddPerson) return false;
-    items.push({ label: label, hint: hint, run: function () { zenRun(label); }, kind: "act" });
+    items.push({ label: label, hint: hint, kind: "act", run: function () {
+      /* اول اکشن سریع واقعی (شیت ZenLink) — دکمهٔ هم‌نام صفحه فقط پشتیبان */
+      try { if (window.zenQuickAction && window.zenQuickAction(label)) return; } catch (e) {}
+      zenRun(label);
+    } });
     return true;
   }
   function push(items, label, hint, run, kind) { items.push({ label: label, hint: hint, run: run, kind: kind || "act" }); }
@@ -390,6 +394,7 @@
       document.removeEventListener("keydown", onEsc);
       if (ov.isConnected) ov.remove();
     }
+    ov.__zenClose = close; /* برای زنجیرهٔ Back اندروید */
     document.body.appendChild(ov);
     return { ov: ov, sheet: sheet, list: list, close: close };
   }
@@ -804,11 +809,12 @@
       }
     } catch (e1) {}
 
-    /* دکمهٔ «+ شخص جدید» کنار انتخاب شخص فاکتور (برچسب «شخص *») */
+    /* دکمهٔ «+ شخص جدید» کنار انتخاب شخص فاکتور (برچسب «شخص» یا «شخص *») */
     try {
       var labs = dlg.querySelectorAll("label");
       for (var j = 0; j < labs.length; j++) {
-        if (norm(labs[j].textContent) !== "شخص *") continue;
+        var lt = norm(labs[j].textContent);
+        if (lt !== "شخص" && lt !== "شخص *" && lt.indexOf("شخص") !== 0) continue;
         var pbox = labs[j].closest('[class*="space-y"]') || labs[j].parentElement;
         if (pbox && !pbox.querySelector('[data-zen-chip="person"]')) {
           var pb = chipButton("+ شخص جدید", "ثبت سریع شخص همین‌جا — بدون خروج از فاکتور", "person");
@@ -846,14 +852,16 @@
      ============================================================ */
   window.__zenBack = function () {
     try {
-      /* ۱) پنجره‌های خود اپ (به ترتیب لایه) */
+      /* ۱) پنجره‌های خود اپ (به ترتیب لایه) — با closer درست (پاک‌سازی شنونده‌ها) */
       var sels = [".zen-fab-pop-ov", ".zen-ui-sheet-overlay", ".zen-scan-overlay"];
       for (var i = 0; i < sels.length; i++) {
         var list = document.querySelectorAll(sels[i]);
         if (list.length) {
           if (sels[i] === ".zen-scan-overlay" && window.zenCloseScanner) { window.zenCloseScanner(); return true; }
           var top = list[list.length - 1];
-          if (top && top.remove) { top.remove(); return true; }
+          if (!top) continue;
+          if (typeof top.__zenClose === "function") { top.__zenClose(); return true; }
+          if (top.remove) { top.remove(); return true; }
         }
       }
       /* ۲) پنجره‌های React (Radix) — ESC شبیه‌سازی می‌شود تا React خودش درست ببندد */

@@ -1,14 +1,23 @@
 /* Service Worker — Zenbalance (PWA آفلاین) */
-const CACHE = "zenbalance-v19";
+const CACHE = "zenbalance-v20";
 
-/* فایل‌های پوسته برنامه که در نصب اول پیش‌بارگذاری می‌شوند */
+/* نسخهٔ اسکریپت‌های پوسته — باید با ?v= در index.html یکی باشد */
+const V = "?v=20";
+
+/* فایل‌های پوسته برنامه که در نصب اول پیش‌بارگذاری می‌شوند.
+   URLها دقیقاً با همان ?v= که index.html درخواست می‌کند ذخیره می‌شوند
+   تا اولین بازدید آفلاین هم اسکریپت‌های پوسته را داشته باشد. */
 const PRECACHE = [
   "/",
   "/zenbalance-web/offline.html",
   "/zenbalance-web/manifest.json",
-  "/zenbalance-web/zen-modern.css",
-  "/zenbalance-web/zen-ai.js",
-  "/zenbalance-web/zen-ui.js",
+  "/zenbalance-web/zen-modern.css" + V,
+  "/zenbalance-web/zen-link.css" + V,
+  "/zenbalance-web/zen-ai.js" + V,
+  "/zenbalance-web/zen-ui.js" + V,
+  "/zenbalance-web/zen-ppocr.js" + V,
+  "/zenbalance-web/zen-scan.js" + V,
+  "/zenbalance-web/zen-link.js" + V,
   "/zenbalance-web/icons/icon-192.png",
   "/zenbalance-web/icons/icon-512.png",
 ];
@@ -26,6 +35,26 @@ self.addEventListener("activate", (event) => {
       .then(() => self.clients.claim())
   );
 });
+
+/* stale-while-revalidate: پاسخ کش فوراً برمی‌گردد و نسخهٔ تازه در پس‌زمینه
+   ذخیره می‌شود — برای مدل‌های OCR و آیکون‌ها که حجیم‌اند و به‌روزرسانی
+   درجای‌شان قبلاً هرگز به کاربر نمی‌رسید. */
+function event_swr(req) {
+  return caches.match(req).then(
+    (cached) => {
+      const net = fetch(req)
+        .then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put(req, copy));
+          }
+          return res;
+        })
+        .catch(() => cached);
+      return cached || net;
+    }
+  );
+}
 
 self.addEventListener("fetch", (event) => {
   const req = event.request;
@@ -51,8 +80,8 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // ۲) دارایی‌های استاتیک Next.js و آیکون‌ها: اول کش (غیرقابل تغییر)
-  if (url.pathname.startsWith("/zenbalance-web/_next/static") || url.pathname.startsWith("/zenbalance-web/icons") || url.pathname.includes("/zenbalance-web/ocr/") || url.pathname.includes("/ppocr/") || /\.(png|jpg|jpeg|svg|webp|woff2?|ttf)$/.test(url.pathname)) {
+  // ۲) باندل‌های Next.js با هش محتوا — تغییرناپذیر: اول کش
+  if (url.pathname.startsWith("/zenbalance-web/_next/static")) {
     event.respondWith(
       caches.match(req).then(
         (cached) =>
@@ -68,7 +97,13 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // ۳) فراخوانی‌های API (GET): اول شبکه؛ آفلاین → آخرین نسخه کش‌شده (مشاهده فقط‌خواندنی)
+  // ۳) مدل‌های OCR و آیکون‌ها: کش اول + بروزرسانی پس‌زمینه (stale-while-revalidate)
+  if (url.pathname.startsWith("/zenbalance-web/icons") || url.pathname.includes("/zenbalance-web/ocr/") || url.pathname.includes("/ppocr/") || /\.(png|jpg|jpeg|svg|webp|woff2?|ttf)$/.test(url.pathname)) {
+    event.respondWith(event_swr(req));
+    return;
+  }
+
+  // ۴) فراخوانی‌های API (GET): اول شبکه؛ آفلاین → آخرین نسخه کش‌شده (مشاهده فقط‌خواندنی)
   if (url.pathname.startsWith("/api/")) {
     event.respondWith(
       fetch(req)
@@ -93,10 +128,11 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // ۴) سایر درخواست‌ها: شبکه با پشتیبان کش
+  // ۵) سایر درخواست‌ها: شبکه با پشتیبان کش — فقط پاسخ سالم کش می‌شود
   event.respondWith(
     fetch(req)
       .then((res) => {
+        if (!res || !res.ok) return res; // ۴۰۴/۵xx کش نمی‌شود تا مسموم نشود
         const copy = res.clone();
         caches.open(CACHE).then((c) => c.put(req, copy));
         return res;

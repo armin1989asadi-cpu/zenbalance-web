@@ -672,8 +672,12 @@
             state.model = om; persistSettings();
           }
           warn("کلید از ذخیرهٔ قدیمی به مخزن امن منتقل شد");
+          /* پاک‌سازی نسخهٔ قدیمی فقط پس از انتقال موفق — در غیر این صورت
+             تنها نسخهٔ کلید کاربر از بین می‌رفت */
+          purgeLegacy();
+        } else {
+          warn("انتقال کلید به مخزن امن ناموفق بود — نسخهٔ قدیمی حفظ شد؛ دوباره تلاش کنید");
         }
-        purgeLegacy();
       });
     });
   }
@@ -770,7 +774,14 @@
         return { text: txt || "", json: j, status: opened.res.status, ok: opened.res.ok, rttMs: opened.rttMs };
       }, function (err) {
         clearTimeout(idle); opened.cleanup();
-        if (err && err.name === "AbortError") throw zenErr("timeout", 0, "", PURE.mapAbort("timeout"));
+        if (err && err.name === "AbortError") {
+          /* تفکیک «کاربر لغو کرد» از «Timeout واقعی» — هر دو AbortError اند
+             ولی اگر لغو کاربر بود، گزارش Timeout پیام گمراه‌کننده می‌دهد */
+          var why = "";
+          try { why = opened.abortedBy(); } catch (e0) {}
+          if (why === "cancel") throw zenErr("cancel", 0, "", PURE.mapAbort("cancel"));
+          throw zenErr("timeout", 0, "", PURE.mapAbort("timeout"));
+        }
         throw zenErr("network", 0, "", "خواندن پاسخ ناموفق بود: " + ((err && err.message) || err));
       });
     }
@@ -1098,6 +1109,7 @@
         var body = PURE.buildRequestPayload(opts);
         var signal = opts.signal || null;
         var attempt502 = 0, dropTemp = false, triedNoTemp = false;
+        var retryCount = 0;
         var t0 = 0;
 
         function send() {
@@ -1120,6 +1132,16 @@
               if (r.status === 502 && ctx === "proxy" && attempt502 === 0) { attempt502++; return sleep(PROXY_502_RETRY_MS).then(loop); }
               if (r.status === 400 && !triedNoTemp && /temperature/i.test(msg) && body.generationConfig && body.generationConfig.temperature != null) {
                 triedNoTemp = true; dropTemp = true; return loop();
+              }
+              /* خطاهای موقتی سرور (۴۲۹ سهمیه / ۵۰۰‌ها) — با تاخیر افزایشی تا ۲ بار
+                 تکرار می‌شود؛ در اسکن چندصفحه‌ای، شکست یک صفحه به‌خاطر ۴۲۹ گذرا
+                 نباید کل اسکن را خراب کند (§8) */
+              if (RETRYABLE_STATUS[r.status] && retryCount < RETRY_DELAYS_MS.length &&
+                  !(signal && signal.aborted) &&
+                  (code === "" || PURE.isRetryableError(0, String(code).toUpperCase(), msg))) {
+                var delay = RETRY_DELAYS_MS[Math.min(retryCount, RETRY_DELAYS_MS.length - 1)];
+                retryCount++;
+                return sleep(delay).then(loop);
               }
               return { ok: false, model: model, httpCode: r.status, message: PURE.translateError(r.status, code, msg, ctx) };
             }
@@ -1374,12 +1396,21 @@
      ============================================================ */
   function imageToCanvas(fileOrBlob) {
     if (typeof createImageBitmap === "function") {
-      return createImageBitmap(fileOrBlob).then(function (bmp) { return { w: bmp.width, h: bmp.height, draw: function (c) { c.drawImage(bmp, 0, 0); } , src: bmp }; });
+      return createImageBitmap(fileOrBlob).then(function (bmp) {
+        return { w: bmp.width, h: bmp.height,
+          /* dw/dh مقصد الزامی است — کشیدن در اندازهٔ طبیعی با canvas کوچکتر
+             یعنی «برش» گوشهٔ تصویر و از دست رفتن ستون نام کالا/ردیف‌های پایین */
+          draw: function (c, dw, dh) { c.drawImage(bmp, 0, 0, dw || bmp.width, dh || bmp.height); }, src: bmp };
+      });
     }
     return new Promise(function (res, rej) {
       var url = URL.createObjectURL(fileOrBlob);
       var img = new Image();
-      img.onload = function () { URL.revokeObjectURL(url); res({ w: img.naturalWidth, h: img.naturalHeight, draw: function (c) { c.drawImage(img, 0, 0); }, src: img }); };
+      img.onload = function () {
+        URL.revokeObjectURL(url);
+        res({ w: img.naturalWidth, h: img.naturalHeight,
+          draw: function (c, dw, dh) { c.drawImage(img, 0, 0, dw || img.naturalWidth, dh || img.naturalHeight); }, src: img });
+      };
       img.onerror = function () { URL.revokeObjectURL(url); rej(new Error("تصویر قابل خواندن نبود")); };
       img.src = url;
     });
@@ -1396,6 +1427,8 @@
       cx.fillStyle = "#ffffff"; cx.fillRect(0, 0, cw, ch);
       cx.imageSmoothingEnabled = true;
       im.draw(cx, cw, ch);
+      /* آزادسازی حافظهٔ ImageBitmap پس از کشیدن (کش یکپارچه است) */
+      try { if (im.src && typeof im.src.close === "function") im.src.close(); } catch (e0) {}
       return new Promise(function (res, rej) {
         c.toBlob(function (b) {
           if (!b) { rej(new Error("فشرده‌سازی تصویر ناموفق بود")); return; }
