@@ -17,6 +17,7 @@ const PRECACHE = [
   "/zenbalance-web/zen-ui.js" + V,
   "/zenbalance-web/zen-ppocr.js" + V,
   "/zenbalance-web/zen-scan.js" + V,
+  "/zenbalance-web/zen-voice.js" + V,
   "/zenbalance-web/zen-link.js" + V,
   "/zenbalance-web/icons/icon-192.png",
   "/zenbalance-web/icons/icon-512.png",

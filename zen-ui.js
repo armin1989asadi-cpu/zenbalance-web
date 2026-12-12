@@ -979,6 +979,11 @@
       if (typeof window.zenOpenScanner === "function") window.zenOpenScanner();
       else showToast("موتور اسکن بارگیری نشده — صفحه را بروزرسانی کنید");
     }));
+    foot.appendChild(menuItemRow("فرمان صوتی سریع", "فاکتور، انبار، قیمت و گزارش فقط با گفتار", function () {
+      ui.ov.remove();
+      if (typeof window.zenOpenVoice === "function") window.zenOpenVoice();
+      else showToast("ماژول فرمان صوتی بارگیری نشده — صفحه را بروزرسانی کنید");
+    }));
     foot.appendChild(menuItemRow("شخصی‌سازی نوار پایین", "انتخاب و ترتیب گزینه‌ها", function () {
       openNavCustomizer();
     }));

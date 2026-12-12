@@ -455,6 +455,23 @@
      ============================================================ */
   PURE.buildRequestPayload = function (o) {
     o = o || {};
+    /* حالت محتویات خام — Function Calling چندمرحله‌ای (ZenVoice):
+       windowing/ادغام اعمال نمی‌شود و ترتیب و محتوای دقیق بخش‌ها
+       (thought، thoughtSignature، functionCall و functionResponse)
+       عیناً به سرور بازتاب داده می‌شود — الزام مدل‌های جدید (خطای ۴۰۰) */
+    if (isArray(o.rawContents) && o.rawContents.length) {
+      var gcR = {};
+      if (o.temperature != null) gcR.temperature = o.temperature;
+      if (o.maxOutputTokens != null) gcR.maxOutputTokens = o.maxOutputTokens;
+      if (o.jsonMode) gcR.responseMimeType = "application/json";
+      if (o.thinkingLevel) gcR.thinkingConfig = { thinkingLevel: o.thinkingLevel };
+      var bodyR = { contents: o.rawContents, generationConfig: gcR };
+      if (o.system && String(o.system).trim() !== "")
+        bodyR.system_instruction = { parts: [{ text: String(o.system) }] };
+      if (isArray(o.tools) && o.tools.length) bodyR.tools = o.tools;
+      if (o.toolConfig && typeof o.toolConfig === "object" && !isArray(o.toolConfig)) bodyR.toolConfig = o.toolConfig;
+      return bodyR;
+    }
     var contents = PURE.windowHistory(o.history || [], true);
     var userParts = [];
     var atts = isArray(o.attachments) ? o.attachments : [];
@@ -476,6 +493,8 @@
     var body = { contents: contents, generationConfig: gc };
     if (o.system && String(o.system).trim() !== "")
       body.system_instruction = { parts: [{ text: String(o.system) }] };
+    if (isArray(o.tools) && o.tools.length) body.tools = o.tools;
+    if (o.toolConfig && typeof o.toolConfig === "object" && !isArray(o.toolConfig)) body.toolConfig = o.toolConfig;
     return body;
   };
 
@@ -1156,8 +1175,17 @@
               var p = parts[i];
               if (p && p.thought !== true && typeof p.text === "string") txt += p.text;
             }
+            /* فراخوانی‌های ابزار + بخش‌های خام (ZenVoice Function Calling):
+               parts عیناً همان آبجکت‌های پارس‌شدهٔ سرور است — شامل thought:true،
+               thoughtSignature/thought_signature و functionCall بدون هیچ دخل‌وتصرفی */
+            var fcs = [];
+            for (var j = 0; j < parts.length; j++) {
+              var pj = parts[j];
+              if (pj && pj.functionCall) fcs.push(pj.functionCall);
+            }
             return {
               ok: true, model: model, text: txt, finishReason: cands[0].finishReason || "",
+              parts: parts, functionCalls: fcs,
               latencyMs: Math.round(now() - t0),
               usage: r.json && r.json.usageMetadata ? r.json.usageMetadata : null
             };

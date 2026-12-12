@@ -1,0 +1,2037 @@
+/* ============================================================
+   ZenVoice v1 — فرمان صوتی سریع هوشمند (Quick Voice Command)
+   معماری ماژولار مطابق طراحی:
+     §1  QuickVoicePreferences — روش ضبط، حالت تایید مالی، محدودهٔ مجاز
+     §2  نرمال‌ساز عدد فارسی/عربی — رقم‌ها و عددواژه‌ها → Double/Long استاندارد
+     §3  WAVE Encoder — PCM16 → هدر RIFF/WAVE استاندارد ۴۴ بایتی (audio/wav)
+     §4  تقویم جلالی Pure — تاریخ/ساعت دقیق دستگاه برای تاریخ‌گذاری اسناد
+     §5  ابزارهای واقعی حسابداری و انبارداری — متصل به API محلی برنامه
+         (بدون هیچ دادهٔ ساختگی؛ همان مسیری که خود رابط کاربری استفاده می‌کند)
+     §6  الگوی ایمنی اسناد مالی — PREVIEW_BEFORE_COMMIT / AUTO_COMMIT + TaskScope
+         + PendingActionStore (تایید/لغو پیش‌نویس)
+     §7  QuickVoiceRestRunner — حلقهٔ Function Calling چندمرحله‌ای (MAX_TOOL_HOPS=5)
+         روی ZenAI (:generateContent — مستقیم یا پروکسی) با حفظ عیناً بخش‌های مدل
+         (thought، thoughtSignature/thought_signature، functionCall بدون ساخت id)
+     §8  دریافت صدا — GEMINI_AUDIO_HTTP (پل بومی AudioRecord → audio/wav)
+         و DEVICE_SPEECH_RECOGNIZER (پل بومی SpeechRecognizer fa-IR با partial)
+     §9  رابط کاربری — BottomSheet سبک هم‌طراز پوسته (ویزوالایزر دایره‌ای،
+         کارت پیش‌نمایش تایید، کارت سند ثبت‌شده، ورود متن جایگزین)
+     §10 توابع خالی (Pure) — قابل تست واحد در Node
+   ------------------------------------------------------------
+   این ماژول به ZenAI v1 (zen-ai.js) وابسته است و هیچ HTTP جداگانه‌ای
+   نمی‌سازد؛ کلید و اتصال از همان تنظیمات تأییدشدهٔ کاربر خوانده می‌شود.
+   ============================================================ */
+(function (global) {
+  "use strict";
+
+  var V = {};
+  V.VERSION = "1.0.0";
+  var PURE = {};
+  V.pure = PURE;
+
+  var MAX_TOOL_HOPS = 5;          /* سقف گام‌های Function Calling */
+  var MAX_RECORD_SECONDS = 35;    /* سقف مدت ضبط صدا */
+  var MIN_VALID_SECONDS = 0.8;    /* حداقل طول معتبر ضبط */
+  var SEARCH_LIMIT = 15;          /* سقف نتایج جستجو در پاسخ ابزار */
+  var MAX_INVOICE_ITEMS = 40;
+
+  function isArr(x) { return Object.prototype.toString.call(x) === "[object Array]"; }
+  function clone(x) { return x == null ? x : JSON.parse(JSON.stringify(x)); }
+  function now() { return (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now(); }
+  function round0(n) { return Math.max(0, Math.round(Number(n) || 0)); }
+
+  /* ============================================================
+     §1  QuickVoicePreferences — ذخیره‌سازی و اعتبارسنجی تنظیمات
+     ============================================================ */
+  var LS_KEY = "zen.voice.settings.v1";
+
+  var METHODS = ["GEMINI_AUDIO_HTTP", "DEVICE_SPEECH_RECOGNIZER"];
+  var COMMIT_MODES = ["PREVIEW_BEFORE_COMMIT", "AUTO_COMMIT"];
+  var TASK_SCOPES = ["ALL", "READ_ONLY", "INVOICES_ONLY", "STORE_PRICE_ONLY"];
+
+  var METHOD_LABELS = {
+    GEMINI_AUDIO_HTTP: "ضبط صدا و ارسال به مدل — بالاترین دقت برای فارسی و نام کالاها",
+    DEVICE_SPEECH_RECOGNIZER: "تبدیل گفتار به متن روی خود گوشی"
+  };
+  var COMMIT_LABELS = {
+    PREVIEW_BEFORE_COMMIT: "پیش‌نمایش و تایید قبل از ثبت نهایی (پیشنهادی)",
+    AUTO_COMMIT: "ثبت مستقیم — سریع، بدون تایید (برای کاربران حرفه‌ای)"
+  };
+  var SCOPE_LABELS = {
+    ALL: "همه عملیات مجاز",
+    READ_ONLY: "فقط استعلام و گزارش — بدون هیچ تغییری",
+    INVOICES_ONLY: "فقط فاکتور فروش/خرید",
+    STORE_PRICE_ONLY: "فقط انبار و قیمت"
+  };
+  V.METHOD_LABELS = METHOD_LABELS;
+  V.COMMIT_LABELS = COMMIT_LABELS;
+  V.SCOPE_LABELS = SCOPE_LABELS;
+
+  /* محدودهٔ مجاز — فهرست ابزارهای مجاز به تفکیک محدوده */
+  var SCOPE_RULES = {
+    ALL: null, /* همه */
+    READ_ONLY: ["search_inventory_and_parties", "get_stock_and_price_report", "get_financial_report", "get_today_jalali_info"],
+    INVOICES_ONLY: ["search_inventory_and_parties", "get_stock_and_price_report", "get_financial_report", "get_today_jalali_info", "create_invoice_draft_or_commit"],
+    STORE_PRICE_ONLY: ["search_inventory_and_parties", "get_stock_and_price_report", "get_today_jalali_info", "update_product_price", "create_stock_movement"]
+  };
+  PURE.SCOPE_RULES = SCOPE_RULES;
+
+  var settings = null;
+
+  PURE.validateSettings = function (s) {
+    var out = {};
+    var errs = [];
+    s = s || {};
+    out.method = METHODS.indexOf(s.method) >= 0 ? s.method : "GEMINI_AUDIO_HTTP";
+    if (s.method && METHODS.indexOf(s.method) < 0) errs.push("روش ضبط نامعتبر است");
+    out.commitMode = COMMIT_MODES.indexOf(s.commitMode) >= 0 ? s.commitMode : "PREVIEW_BEFORE_COMMIT";
+    if (s.commitMode && COMMIT_MODES.indexOf(s.commitMode) < 0) errs.push("حالت تایید مالی نامعتبر است");
+    out.taskScope = TASK_SCOPES.indexOf(s.taskScope) >= 0 ? s.taskScope : "ALL";
+    if (s.taskScope && TASK_SCOPES.indexOf(s.taskScope) < 0) errs.push("محدودهٔ مجاز نامعتبر است");
+    var ms = Number(s.maxSeconds);
+    out.maxSeconds = (ms >= 5 && ms <= 60) ? ms : MAX_RECORD_SECONDS;
+    return { ok: errs.length === 0, errors: errs, normalized: out };
+  };
+
+  function lsGet(k) {
+    try { return (typeof global.localStorage !== "undefined" && global.localStorage) ? global.localStorage.getItem(k) : null; } catch (e) { return null; }
+  }
+  function lsSet(k, v) {
+    try { if (typeof global.localStorage !== "undefined" && global.localStorage) global.localStorage.setItem(k, v); } catch (e) {}
+  }
+
+  function loadSettings() {
+    var raw = lsGet(LS_KEY);
+    var parsed = null;
+    if (raw) { try { parsed = JSON.parse(raw); } catch (e) { parsed = null; } }
+    var v = PURE.validateSettings(parsed ? parsed : {}).normalized;
+    settings = v;
+    return v;
+  }
+  function persistSettings() {
+    try { lsSet(LS_KEY, JSON.stringify(settings)); } catch (e) {}
+    try {
+      if (typeof global.dispatchEvent === "function" && typeof global.CustomEvent === "function")
+        global.dispatchEvent(new global.CustomEvent("zen-voice-change", { detail: clone(settings) }));
+    } catch (e) {}
+  }
+  V.getSettings = function () { if (!settings) loadSettings(); return clone(settings); };
+  V.updateSettings = function (patch) {
+    if (!settings) loadSettings();
+    var merged = {};
+    for (var k in settings) if (Object.prototype.hasOwnProperty.call(settings, k)) merged[k] = settings[k];
+    patch = patch || {};
+    for (var p in patch) if (Object.prototype.hasOwnProperty.call(patch, p)) merged[p] = patch[p];
+    var res = PURE.validateSettings(merged);
+    if (!res.ok) return { ok: false, errors: res.errors, settings: clone(settings) };
+    settings = res.normalized;
+    persistSettings();
+    return { ok: true, settings: clone(settings) };
+  };
+  /* فقط برای تست واحد — بارگذاری دوبارهٔ تنظیمات از مخزن */
+  V._reloadSettings = function () { return clone(loadSettings()); };
+
+  function toolAllowed(name) {
+    if (!settings) loadSettings();
+    var rules = SCOPE_RULES[settings.taskScope];
+    if (!rules) return true;
+    return rules.indexOf(name) >= 0;
+  }
+  PURE.toolAllowed = toolAllowed;
+
+  /* ============================================================
+     §2  نرمال‌ساز عدد فارسی/عربی (Pure)
+     رقم‌ها (۰-۹ / ٠-٩)، جداکننده‌ها و عددواژه‌ها تا تریلیون
+     ============================================================ */
+  var FA_DIGITS = "۰۱۲۳۴۵۶۷۸۹";
+  var AR_DIGITS = "٠١٢٣٤٥٦٧٨٩";
+
+  PURE.toLatinDigits = function (s) {
+    return String(s == null ? "" : s)
+      .replace(/[۰-۹]/g, function (d) { return String(FA_DIGITS.indexOf(d)); })
+      .replace(/[٠-٩]/g, function (d) { return String(AR_DIGITS.indexOf(d)); });
+  };
+
+  var UNIT_WORDS = {
+    "صفر": 0, "یک": 1, "یکی": 1, "یه": 1, "دو": 2, "سه": 3, "چهار": 4, "چار": 4, "پنج": 5,
+    "شش": 6, "شیش": 6, "هفت": 7, "هشت": 8, "نه": 9,
+    "ده": 10, "یازده": 11, "دوازده": 12, "سیزده": 13, "چهارده": 14, "پانزده": 15, "پونزده": 15,
+    "شانزده": 16, "شونزده": 16, "هفده": 17, "هجده": 18, "هیجده": 18, "نوزده": 19,
+    "بیست": 20, "سی": 30, "چهل": 40, "پنجاه": 50, "شصت": 60, "هفتاد": 70, "هشتاد": 80, "نود": 90,
+    "صد": 100, "دویست": 200, "سیصد": 300, "چهارصد": 400, "پانصد": 500, "ششصد": 600,
+    "هفتصد": 700, "هشتصد": 800, "نهصد": 900
+  };
+  var SCALE_WORDS = { "هزار": 1e3, "میلیون": 1e6, "میلیارد": 1e9, "تریلیون": 1e12 };
+  var CURRENCY_WORDS = ["تومان", "تومن", "ریال", "تومانی", "ریالی"];
+  var NOISE_WORDS = ["و", "حدوداً", "حدود", "تقریبا", "تقریباً", "مبلغ"];
+
+  function stripCurrency(tokens) {
+    var out = [];
+    for (var i = 0; i < tokens.length; i++) {
+      var t = tokens[i];
+      if (CURRENCY_WORDS.indexOf(t) >= 0) continue;
+      out.push(t);
+    }
+    return out;
+  }
+
+  /* عددواژهٔ پیوسته را به عدد استاندارد تبدیل می‌کند؛ ورودی: توکن‌های فارسی */
+  PURE.parseNumberWords = function (tokens) {
+    var total = 0, current = -1;
+    for (var i = 0; i < tokens.length; i++) {
+      var t = tokens[i];
+      if (NOISE_WORDS.indexOf(t) >= 0) continue;
+      if (Object.prototype.hasOwnProperty.call(SCALE_WORDS, t)) {
+        var scale = SCALE_WORDS[t];
+        if (current < 0) current = 1;
+        current *= scale;
+        total += current;
+        current = -1;
+        continue;
+      }
+      if (Object.prototype.hasOwnProperty.call(UNIT_WORDS, t)) {
+        if (current < 0) current = 0;
+        current += UNIT_WORDS[t];
+        continue;
+      }
+      /* توکن ناشناخته در میانهٔ عددواژه — عدد تا همین‌جا معتبر است */
+      if (current >= 0) { total += current; current = -1; }
+    }
+    if (current >= 0) total += current;
+    return total > 0 || total === 0 && tokens.length && tokens[0] === "صفر" ? total : (total || null);
+  };
+
+  /* اولین عدد قابل‌اتکای متن را برمی‌گرداند — عدد، رقم فارسی یا عددواژه */
+  PURE.parseAmount = function (text) {
+    var s = PURE.toLatinDigits(text == null ? "" : String(text));
+    s = s.replace(/[,٬\s\u066C]/g, function (m, off, whole) {
+      /* جداکنندهٔ هزارگان فقط بین رقم‌ها حذف می‌شود */
+      var before = /\d$/.test(whole.slice(0, off));
+      var after = /^\d/.test(whole.slice(off + m.length));
+      return (before && after) ? "" : " ";
+    });
+    /* ۱) عدد لاتین مستقیم */
+    var m = s.match(/-?\d+(?:\.\d+)?/);
+    if (m) {
+      var n = parseFloat(m[0]);
+      if (isFinite(n)) {
+        /* پس از عدد، ضریب مقیاس می‌تواند بیاید: «2.5 میلیون» */
+        var tail = s.slice(m.index + m[0].length).trim();
+        var tw = tail.split(/\s+/).filter(function (x) { return x && x !== "و"; });
+        var mult = 1;
+        for (var i = 0; i < tw.length; i++) {
+          if (Object.prototype.hasOwnProperty.call(SCALE_WORDS, tw[i])) { mult = SCALE_WORDS[tw[i]]; break; }
+          if (Object.prototype.hasOwnProperty.call(UNIT_WORDS, tw[i]) || /^\d/.test(tw[i])) break;
+        }
+        return n * mult;
+      }
+    }
+    /* ۲) عددواژه فارسی */
+    var words = s.toLowerCase().split(/\s+/);
+    words = stripCurrency(words);
+    var best = null;
+    for (var start = 0; start < words.length; start++) {
+      if (!Object.prototype.hasOwnProperty.call(UNIT_WORDS, words[start]) &&
+          !Object.prototype.hasOwnProperty.call(SCALE_WORDS, words[start])) continue;
+      var seq = [];
+      var end = start;
+      while (end < words.length) {
+        var w = words[end];
+        if (w === "و") { /* «و» فقط بین عددواژه‌ها معتبر است */
+          if (end + 1 < words.length &&
+              (Object.prototype.hasOwnProperty.call(UNIT_WORDS, words[end + 1]) ||
+               Object.prototype.hasOwnProperty.call(SCALE_WORDS, words[end + 1]))) { seq.push(w); end++; continue; }
+          break;
+        }
+        if (Object.prototype.hasOwnProperty.call(UNIT_WORDS, w) || Object.prototype.hasOwnProperty.call(SCALE_WORDS, w)) {
+          seq.push(w); end++; continue;
+        }
+        break;
+      }
+      var val = PURE.parseNumberWords(seq.filter(function (x) { return x !== "و"; }));
+      if (val != null && (best == null || val > best)) best = val;
+      start = end - 1;
+    }
+    return best;
+  };
+
+  /* نرمال‌سازی آرگومان عددی ابزار — عدد، رشتهٔ رقم‌دار یا عددواژه */
+  PURE.normalizeNumericArg = function (v) {
+    if (v == null || v === "") return null;
+    if (typeof v === "number") return isFinite(v) ? v : null;
+    if (typeof v === "boolean") return null;
+    var s = String(v).trim();
+    if (!s) return null;
+    var direct = parseFloat(PURE.toLatinDigits(s).replace(/[,٬\s]/g, ""));
+    if (isFinite(direct) && /^\d+(\.\d+)?$/.test(PURE.toLatinDigits(s).replace(/[,٬\s]/g, ""))) return direct;
+    return PURE.parseAmount(s);
+  };
+
+  /* ============================================================
+     §3  WAVE Encoder (Pure) — PCM16 → RIFF/WAVE با هدر ۴۴ بایتی
+     ============================================================ */
+  function b64ToBytes(b64) {
+    var atobFn = (typeof global.atob === "function") ? global.atob : null;
+    if (atobFn) {
+      var bin = atobFn(b64);
+      var out = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+    if (typeof global.Buffer === "function") return new Uint8Array(global.Buffer.from(b64, "base64"));
+    throw new Error("بدون decoder base64");
+  }
+  function bytesToB64(bytes) {
+    var btoaFn = (typeof global.btoa === "function") ? global.btoa : null;
+    if (btoaFn) {
+      var bin = "";
+      for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoaFn(bin);
+    }
+    if (typeof global.Buffer === "function") return global.Buffer.from(bytes).toString("base64");
+    throw new Error("بدون encoder base64");
+  }
+  PURE.bytesToB64 = bytesToB64;
+  PURE.b64ToBytes = b64ToBytes;
+
+  /* هدر استاندارد ۴۴ بایتی WAV — PCM little-endian */
+  PURE.wavHeader = function (dataBytes, sampleRate, channels, bitsPerSample) {
+    channels = channels || 1;
+    bitsPerSample = bitsPerSample || 16;
+    var byteRate = sampleRate * channels * (bitsPerSample >> 3);
+    var blockAlign = channels * (bitsPerSample >> 3);
+    var h = new Uint8Array(44);
+    function wstr(off, str) { for (var i = 0; i < str.length; i++) h[off + i] = str.charCodeAt(i); }
+    function w32(off, v) { h[off] = v & 255; h[off + 1] = (v >> 8) & 255; h[off + 2] = (v >> 16) & 255; h[off + 3] = (v >>> 24) & 255; }
+    function w16(off, v) { h[off] = v & 255; h[off + 1] = (v >> 8) & 255; }
+    wstr(0, "RIFF");
+    w32(4, 36 + dataBytes);      /* ChunkSize */
+    wstr(8, "WAVE");
+    wstr(12, "fmt ");
+    w32(16, 16);                 /* Subchunk1Size (PCM) */
+    w16(20, 1);                  /* AudioFormat = PCM */
+    w16(22, channels);
+    w32(24, sampleRate);
+    w32(28, byteRate);
+    w16(32, blockAlign);
+    w16(34, bitsPerSample);
+    wstr(36, "data");
+    w32(40, dataBytes);
+    return h;
+  };
+
+  /* PCM16 base64 → WAV base64 آمادهٔ inlineData با mime_type "audio/wav" */
+  PURE.pcm16ToWavBase64 = function (pcmBase64, sampleRate, channels) {
+    var pcm = b64ToBytes(String(pcmBase64 || ""));
+    var header = PURE.wavHeader(pcm.length, sampleRate || 16000, channels || 1, 16);
+    var wav = new Uint8Array(header.length + pcm.length);
+    wav.set(header, 0);
+    wav.set(pcm, header.length);
+    return bytesToB64(wav);
+  };
+
+  /* RMS لحظه‌ای از نمونه‌های PCM16 — همان منطق پل بومی (Pure برای تست) */
+  PURE.rmsOfPcm16 = function (samples) {
+    var sum = 0, n = 0;
+    for (var i = 0; i < samples.length; i++) { var v = samples[i]; sum += v * v; n++; }
+    if (!n) return 0;
+    return Math.sqrt(sum / n) / 32768;
+  };
+
+  /* ============================================================
+     §4  تقویم جلالی (Pure) — دقیق، بدون حدس؛ هم‌قالب با موتور محلی
+     nowJalaliFull: {date:"1404/09/21", time:"HH:MM:SS"}
+     پیاده‌سازی استاندارد (jalaali-js — الگوریتم Khayyam/Birashk 33ساله)
+     ============================================================ */
+  var J_MONTH_NAMES = ["فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور",
+                       "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند"];
+  var J_WEEK_NAMES = ["یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه"];
+
+  function div(a, b) { return ~~(a / b); }
+  function mod(a, b) { return a - ~~(a / b) * b; }
+
+  /* jalCal — دقیقاً بر اساس ماژول تقویم خود موتور برنامه (هم‌خوانی تضمینی
+     با تاریخ‌هایی که خود اپ نمایش می‌دهد): leapJ += div(jump,33)*8 + div(mod(jump,33),4) */
+  function jalCal(jy) {
+    var breaks = [-61, 9, 38, 199, 426, 686, 756, 818, 1111, 1181, 1210,
+                  1638, 2061, 2097, 2192, 2262, 2324, 2394, 2456, 3178];
+    var bl = breaks.length, gy = jy + 621, leapJ = -14, jp = breaks[0], jm, jump = 0, leap, leapG, march, n, i;
+    if (jy < jp || jy >= breaks[bl - 1]) throw new Error("سال جلالی نامعتبر: " + jy);
+    for (i = 1; i < bl; i += 1) {
+      jm = breaks[i];
+      jump = jm - jp;
+      if (jy < jm) break;
+      leapJ = leapJ + div(jump, 33) * 8 + div(mod(jump, 33), 4);
+      jp = jm;
+    }
+    n = jy - jp;
+    leapJ = leapJ + div(n, 33) * 8 + div(mod(n, 33) + 3, 4);
+    if (mod(jump, 33) === 4 && jump - n === 4) leapJ += 1;
+    leapG = div(gy, 4) - div((div(gy, 100) + 1) * 3, 4) - 150;
+    march = 20 + leapJ - leapG;
+    /* تعداد سال از آخرین سال کبیسه */
+    if (jump - n < 6) n = n - jump + div(jump + 4, 33) * 33;
+    leap = mod(mod(n + 1, 33) - 1, 4);
+    if (leap === -1) leap = 4;
+    return { leap: leap, gy: gy, march: march };
+  }
+
+  function g2d(gy, gm, gd) {
+    var d = div((gy + div(gm - 8, 6) + 100100) * 1461, 4)
+        + div(153 * mod(gm + 9, 12) + 2, 5)
+        + gd - 34840408;
+    d = d - div(div(gy + 100100 + div(gm - 8, 6), 100) * 3, 4) + 752;
+    return d;
+  }
+
+  function d2g(jdn) {
+    var j = 4 * jdn + 139361631;
+    j = j + div(div(4 * jdn + 183187720, 146097) * 3, 4) * 4 - 3908;
+    var i = div(mod(j, 1461), 4) * 5 + 308;
+    var gd = div(mod(i, 153), 5) + 1;
+    var gm = mod(div(i, 153), 12) + 1;
+    var gy = div(j, 1461) - 100100 + div(8 - gm, 6);
+    return { gy: gy, gm: gm, gd: gd };
+  }
+
+  function d2j(jdn) {
+    var gy = d2g(jdn).gy;
+    var jy = gy - 621;
+    var r = jalCal(jy);
+    var jdn1f = g2d(gy, 3, r.march);
+    var k = jdn - jdn1f, jm, jd;
+    if (k >= 0) {
+      if (k <= 185) {
+        jm = 1 + div(k, 31);
+        jd = mod(k, 31) + 1;
+        return { jy: jy, jm: jm, jd: jd };
+      }
+      k -= 186;
+    } else {
+      jy -= 1;
+      k += 179;
+      if (r.leap === 1) k += 1;
+    }
+    jm = 7 + div(k, 30);
+    jd = mod(k, 30) + 1;
+    return { jy: jy, jm: jm, jd: jd };
+  }
+
+  PURE.toJalali = function (date) {
+    var d = date instanceof Date ? date : new Date();
+    return d2j(g2d(d.getFullYear(), d.getMonth() + 1, d.getDate()));
+  };
+
+  function pad2(n) { return n < 10 ? "0" + n : String(n); }
+
+  /* اطلاعات کامل امروز — منبع یگانهٔ تاریخ‌گذاری اسناد صوتی */
+  PURE.todayJalaliInfo = function (nowDate) {
+    var d = nowDate instanceof Date ? nowDate : new Date();
+    var j = PURE.toJalali(d);
+    var greg = d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+    return {
+      date: j.jy + "/" + pad2(j.jm) + "/" + pad2(j.jd),
+      dateLatinDigits: j.jy + "/" + pad2(j.jm) + "/" + pad2(j.jd),
+      time: pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds()),
+      jy: j.jy, jm: j.jm, jd: j.jd,
+      monthName: J_MONTH_NAMES[j.jm - 1] || "",
+      weekdayName: J_WEEK_NAMES[d.getDay()] || "",
+      gregorian: greg,
+      summary: "امروز " + (J_WEEK_NAMES[d.getDay()] || "") + " " + j.jd + " " +
+               (J_MONTH_NAMES[j.jm - 1] || "") + " " + j.jy + " — ساعت " +
+               pad2(d.getHours()) + ":" + pad2(d.getMinutes())
+    };
+  };
+
+  /* ============================================================
+     §5  اعلامیهٔ ابزارها (Tool Declarations) — طرح‌وارگی رسمی Gemini
+     ============================================================ */
+  PURE.toolDeclarations = [
+    {
+      name: "search_inventory_and_parties",
+      description: "جستجوی کالا/خدمت یا مشتری/تامین‌کننده در دیتابیس واقعی برنامه. قبل از هر ثبت فاکتور، ورود/خروج کالا یا تغییر قیمت، ابتدا با همین ابزار وجود کالا و طرف‌حساب را بررسی کن و id دقیق را بگیر. اگر چند مورد مشابه بود یا پیدا نشد، هیچ چیزی حدسی ثبت نکن و از کاربر توضیح بخواه.",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          query: { type: "STRING", description: "نام یا کد کالا / نام مشتری یا تامین‌کننده (بخشی از نام هم کافی است)" },
+          kind: { type: "STRING", description: "نوع جستجو", enum: ["product", "service", "person", "all"] }
+        },
+        required: ["query"]
+      }
+    },
+    {
+      name: "get_stock_and_price_report",
+      description: "استعلام موجودی فعلی، قیمت خرید/فروش، حد هشدار کمبود و ارزش کالا. برای یک کالای مشخص یا فهرست کالاهای کم‌موجود.",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          productId: { type: "STRING", description: "شناسهٔ دقیق کالا (در صورت داشتن)" },
+          productName: { type: "STRING", description: "نام یا بخشی از نام کالا (وقتی شناسه نیست)" },
+          lowOnly: { type: "BOOLEAN", description: "فقط کالاهای کم‌موجود" }
+        },
+        required: []
+      }
+    },
+    {
+      name: "get_financial_report",
+      description: "گزارش مالی: سود و زیان، خلاصهٔ عملکرد فروش/خرید/دریافت/پرداخت در بازه، یا مانده اشخاص.",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          report: { type: "STRING", description: "نوع گزارش", enum: ["profit_loss", "summary", "persons_balance"] },
+          from: { type: "STRING", description: "از تاریخ شمسی YYYY/MM/DD (اختیاری)" },
+          to: { type: "STRING", description: "تا تاریخ شمسی YYYY/MM/DD (اختیاری)" }
+        },
+        required: ["report"]
+      }
+    },
+    {
+      name: "update_product_price",
+      description: "تغییر قیمت فروش یا خرید یک کالای مشخص. همیشه قیمت قبلی و جدید را در پاسخ نهایی اعلام کن.",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          productId: { type: "STRING", description: "شناسهٔ دقیق کالا از جستجو" },
+          priceType: { type: "STRING", description: "نوع قیمت", enum: ["SELL", "BUY"] },
+          newPrice: { type: "NUMBER", description: "قیمت جدید به تومان (عدد خالص)" }
+        },
+        required: ["productId", "priceType", "newPrice"]
+      }
+    },
+    {
+      name: "create_stock_movement",
+      description: "ثبت سند انبار: ورود کالا (ENTER)، خروج/تعدیل کالا (EXIT)، برگشت ورود (ENTER_BACK) یا برگشت خروج (EXIT_BACK) برای یک کالای مشخص با مقدار و توضیح.",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          kind: { type: "STRING", description: "نوع سند انبار", enum: ["ENTER", "EXIT", "ENTER_BACK", "EXIT_BACK"] },
+          productId: { type: "STRING", description: "شناسهٔ دقیق کالا" },
+          count: { type: "NUMBER", description: "مقدار (عدد مثبت)" },
+          storeId: { type: "STRING", description: "شناسهٔ انبار — اگر خالی باشد انبار پیش‌فرض استفاده می‌شود" },
+          desc: { type: "STRING", description: "توضیح سند" }
+        },
+        required: ["kind", "productId", "count"]
+      }
+    },
+    {
+      name: "create_invoice_draft_or_commit",
+      description: "ثبت فاکتور فروش یا خرید: نوع فاکتور، طرف‌حساب، ردیف‌ها (شناسهٔ کالا، تعداد، قیمت واحد، تخفیف) و نوع تسویه. جمع کل دقیق محاسبه و در پیش‌نمایش نشان داده می‌شود. قبل از فراخوانی حتماً همهٔ کالاها و طرف‌حساب را با search_inventory_and_parties بررسی کن.",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          kind: { type: "STRING", description: "نوع فاکتور", enum: ["SELL", "BUY", "SELL_BACK", "BUY_BACK"] },
+          personId: { type: "STRING", description: "شناسهٔ دقیق مشتری/تامین‌کننده" },
+          items: {
+            type: "ARRAY",
+            description: "ردیف‌های فاکتور",
+            items: {
+              type: "OBJECT",
+              properties: {
+                productId: { type: "STRING", description: "شناسهٔ دقیق کالا" },
+                count: { type: "NUMBER", description: "تعداد" },
+                unitPrice: { type: "NUMBER", description: "قیمت واحد — اگر خالی باشد قیمت فعلی کالا استفاده می‌شود" },
+                discount: { type: "NUMBER", description: "تخفیف ردیف" },
+                tax: { type: "NUMBER", description: "درصد مالیات ردیف" }
+              },
+              required: ["productId", "count"]
+            }
+          },
+          payType: { type: "STRING", description: "نوع تسویه", enum: ["نقدی", "نسیه", "کارت"] },
+          discount: { type: "NUMBER", description: "تخفیف کل فاکتور" },
+          desc: { type: "STRING", description: "توضیح فاکتور" }
+        },
+        required: ["kind", "personId", "items"]
+      }
+    },
+    {
+      name: "get_today_jalali_info",
+      description: "دریافت تاریخ و ساعت دقیق شمسی دستگاه — برای تاریخ‌گذاری هر سند همیشه از این ابزار استفاده کن و هرگز تاریخ را حدس نزن.",
+      parameters: { type: "OBJECT", properties: {}, required: [] }
+    }
+  ];
+
+  /* ---------- دستورالعمل سیستم (قانون اجباری جستجوی پیش از ثبت) ---------- */
+  PURE.buildSystemInstruction = function (prefs) {
+    prefs = prefs || {};
+    var scope = SCOPE_LABELS[prefs.taskScope] || SCOPE_LABELS.ALL;
+    var commit = (prefs.commitMode === "AUTO_COMMIT")
+      ? "حالت ثبت مستقیم فعال است: پس از ابزارهای تغییردهنده، عملیات بلافاصله ثبت می‌شود."
+      : "حالت پیش‌نمایش فعال است: ابزارهای تغییردهنده (فاکتور، ورود/خروج کالا، تغییر قیمت) فقط پیش‌نویس می‌سازند و ثبت نهایی با دکمهٔ تایید کاربر انجام می‌شود. تو باید به کاربر بگویی پیش‌نویس آماده است و او باید در کارت نمایش‌داده‌شده دکمهٔ «تایید و ثبت نهایی» را بزند.";
+    return [
+      "تو دستیار صوتی برنامهٔ حسابداری و انبارداری Zenbalance هستی و به دستورهای گفتاری فارسی کاربر عمل می‌کنی.",
+      "قواعد حیاتی:",
+      "۱) پیش از ثبت فاکتور، ورود/خروج کالا یا تغییر قیمت، ابتدا با search_inventory_and_parties وجود کالا و طرف‌حساب را بررسی کن و فقط از id دقیق برگشتی استفاده کن. اگر کالا/شخص پیدا نشد یا چند مورد مشابه بود، هیچ چیزی حدسی ثبت نکن؛ گزینه‌ها را بگو و از کاربر انتخاب بخواه.",
+      "۲) برای تاریخ‌گذاری هر سند فقط از get_today_jalali_info استفاده کن و هرگز تاریخ را حدس نزن.",
+      "۳) اعداد را دقیق نگه دار؛ اگر کاربر عدد را با واژه گفت («دویست هزار»)، ابزارها آن را نرمال می‌کنند — مقدار نهایی را در پاسخت عیناً اعلام کن.",
+      "۴) پاسخ نهایی را فارسی، کوتاه و شفاف بده؛ برای عملیات ثبت‌شده، نوع سند، طرف‌حساب، ردیف‌ها و جمع کل را ذکر کن.",
+      "۵) محدودهٔ مجاز دستورهای فعلی: " + scope + ". اگر کاربر چیزی خارج از این محدوده خواست، مودبانه توضیح بده که در تنظیمات فرمان صوتی محدوده را می‌تواند تغییر دهد.",
+      "۶) " + commit,
+      "۷) اگر ابزاری خطا برگرداند (مثلاً تغییر قیمت فقط توسط ادمین اصلی مجاز است)، عین دلیل فنی را به کاربر بگو و راه‌حل پیشنهاد بده."
+    ].join("\n");
+  };
+
+  /* ============================================================
+     §7-الف  بازتاب عیناً بخش‌های مدل (الزام Gemini 3 — جلوگیری از 400)
+     ترتیب، thought:true، thoughtSignature/thought_signature و functionCall
+     بدون هیچ تغییر یا ساخت id بازتاب داده می‌شوند.
+     ============================================================ */
+  PURE.mirrorModelParts = function (parts) {
+    var out = [];
+    if (!isArr(parts)) return out;
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i];
+      if (p == null || typeof p !== "object") continue;
+      out.push(clone(p)); /* کپی عمیق با حفظ ترتیب کلیدها و همهٔ فیلدها */
+    }
+    return out;
+  };
+
+  /* ساخت بخش functionResponse متناظر با functionCall — id فقط اگر خود مدل فرستاده باشد */
+  PURE.buildFunctionResponsePart = function (call, resultObj) {
+    call = call || {};
+    var fr = {
+      functionResponse: {
+        name: String(call.name || ""),
+        response: { result: resultObj == null ? {} : resultObj }
+      }
+    };
+    if (call.id != null && String(call.id) !== "") fr.functionResponse.id = String(call.id);
+    return fr;
+  };
+
+  /* جداکردن functionCallها از پاسخ (هم‌منبع با Z.generateContent.functionCalls) */
+  PURE.extractFunctionCalls = function (parts) {
+    var out = [];
+    if (!isArr(parts)) return out;
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i];
+      if (p && p.functionCall) out.push(p.functionCall);
+    }
+    return out;
+  };
+
+  /* جمع کل فاکتور — دقیقاً همان فرمول موتور محلی برنامه */
+  PURE.computeInvoiceTotals = function (items, discount) {
+    var sub = 0, tax = 0, i;
+    var arr = isArr(items) ? items : [];
+    for (i = 0; i < arr.length; i++) {
+      var it = arr[i] || {};
+      var count = Number(it.count) || 0;
+      var price = Number(it.unitPrice) || 0;
+      var disc = Number(it.discount) || 0;
+      var tx = Number(it.tax) || 0;
+      sub += count * price - disc;
+      tax += (count * price - disc) * tx / 100;
+    }
+    return { sub: round0(sub), taxAmount: round0(tax), total: round0(sub + tax - (Number(discount) || 0)) };
+  };
+
+  V.MAX_TOOL_HOPS = MAX_TOOL_HOPS;
+  V.MAX_RECORD_SECONDS = MAX_RECORD_SECONDS;
+  V.MIN_VALID_SECONDS = MIN_VALID_SECONDS;
+
+  /* ============================================================
+     §5-الف  لایهٔ دسترسی به دادهٔ واقعی برنامه (بدون Mock)
+     همان مسیر fetch که رابط کاربری خود برنامه استفاده می‌کند —
+     موتور محلی sql.js در APK و نسخهٔ وب هر دو از /api پشتیبانی می‌کنند
+     و احراز هویت/سطح دسترسی از نشست فعلی کاربر اعمال می‌شود.
+     ============================================================ */
+  function apiFetch(method, url, body) {
+    var f = (typeof global.fetch === "function") ? global.fetch : null;
+    if (!f) return Promise.resolve({ ok: false, status: 0, json: { error: "دسترسی شبکه در دسترس نیست" } });
+    var init = { method: String(method || "GET"), headers: {} };
+    if (body != null) {
+      init.headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(body);
+    }
+    return Promise.resolve().then(function () { return f.call(global, url, init); }).then(function (res) {
+      return (res && typeof res.json === "function" ? res.json() : Promise.resolve({})).catch(function () { return {}; }).then(function (j) {
+        return { ok: !!(res && res.ok), status: res ? res.status : 0, json: j || {} };
+      });
+    }, function (e) {
+      return { ok: false, status: 0, json: { error: (e && e.message) ? e.message : String(e) } };
+    });
+  }
+
+  function errMsg(r, fallback) {
+    return (r && r.json && r.json.error) ? String(r.json.error) : (r && r.message) ? r.message : (fallback || "خطا در ارتباط با موتور داده");
+  }
+
+  function capList(list, noteKey) {
+    var arr = isArr(list) ? list : [];
+    if (arr.length <= 30) return arr;
+    return arr.slice(0, 30);
+  }
+
+  /* کاوش محصول از گزارش موجودی (دارای موجودی فعلی + قیمت‌ها) با fallback به crud */
+  function fetchProducts(query) {
+    var q = String(query || "").trim();
+    var url = "/api/reports/inventory" + (q ? ("?q=" + encodeURIComponent(q)) : "");
+    return apiFetch("GET", url).then(function (r) {
+      if (r.ok && r.json && isArr(r.json.rows)) {
+        return { rows: r.json.rows.map(function (row) {
+          return {
+            id: row.id, name: row.name, code: row.code || "", barcode: row.barcode || "",
+            unit: row.unit || "", sellPrice: Number(row.sellPrice) || 0, buyPrice: Number(row.buyPrice) || 0,
+            amount: (row.amount == null ? null : Number(row.amount)), min: Number(row.min) || 0, low: !!row.low
+          };
+        }), source: "report" };
+      }
+      /* fallback — crud ساده (بدون موجودی) */
+      return apiFetch("GET", "/api/crud/product" + (q ? ("?q=" + encodeURIComponent(q)) : "")).then(function (c) {
+        if (!c.ok) return { rows: [], error: errMsg(c) };
+        var rows = isArr(c.json.rows) ? c.json.rows : [];
+        return { rows: rows.map(function (row) {
+          return {
+            id: row.id, name: row.name, code: row.serial || row.barcode || "", barcode: row.barcode || "",
+            unit: "", sellPrice: Number(row.sellPrice) || 0, buyPrice: Number(row.buyPrice) || 0,
+            amount: null, min: Number(row.minAmount) || 0, low: false
+          };
+        }), source: "crud" };
+      });
+    });
+  }
+
+  function fetchProductById(id) {
+    return apiFetch("GET", '/api/crud/product?filter=' + encodeURIComponent(JSON.stringify({ id: id }))).then(function (r) {
+      if (!r.ok) return { ok: false, message: errMsg(r) };
+      var row = (isArr(r.json.rows) && r.json.rows[0]) || null;
+      if (!row) return { ok: false, notFound: true, message: "کالای موردنظر در دیتابیس یافت نشد" };
+      return { ok: true, row: row };
+    });
+  }
+
+  function fetchPersonById(id) {
+    return apiFetch("GET", '/api/crud/person?filter=' + encodeURIComponent(JSON.stringify({ id: id }))).then(function (r) {
+      if (!r.ok) return { ok: false, message: errMsg(r) };
+      var row = (isArr(r.json.rows) && r.json.rows[0]) || null;
+      if (!row) return { ok: false, notFound: true, message: "طرف‌حساب موردنظر در دیتابیس یافت نشد" };
+      return { ok: true, row: row };
+    });
+  }
+
+  function fetchDefaultStore() {
+    return apiFetch("GET", '/api/crud/store?filter=' + encodeURIComponent(JSON.stringify({ isDefault: true }))).then(function (r) {
+      var rows = (r.ok && isArr(r.json.rows)) ? r.json.rows : [];
+      if (rows.length) return { ok: true, id: rows[0].id, name: rows[0].name };
+      return apiFetch("GET", "/api/crud/store").then(function (r2) {
+        var rows2 = (r2.ok && isArr(r2.json.rows)) ? r2.json.rows : [];
+        if (rows2.length) return { ok: true, id: rows2[0].id, name: rows2[0].name };
+        return { ok: false, message: "هیچ انباری در برنامه تعریف نشده است" };
+      });
+    });
+  }
+
+  function fmtPrice(n) {
+    var v = Number(n) || 0;
+    return v.toString().replace(/\B(?=(\d{3})+(?!\d))/g, "٬");
+  }
+
+  /* ============================================================
+     §6  PendingActionStore — پیش‌نویس‌های در انتظار تایید کاربر
+     ثبت نهایی فقط با لمس دکمهٔ تایید در کارت رابط کاربری انجام می‌شود.
+     ============================================================ */
+  var Pending = {
+    seq: 0,
+    map: {},
+    create: function (draft) {
+      Pending.seq += 1;
+      var id = "pd" + Pending.seq + "-" + Date.now();
+      draft.id = id;
+      draft.createdAt = now();
+      Pending.map[id] = draft;
+      return draft;
+    },
+    get: function (id) { return Pending.map[id] || null; },
+    confirm: function (id) {
+      var d = Pending.map[id];
+      if (!d) return Promise.resolve({ ok: false, message: "این پیش‌نویس قبلاً ثبت یا لغو شده است" });
+      delete Pending.map[id];
+      var fn = d.execute || null;
+      if (typeof fn !== "function") return Promise.resolve({ ok: false, message: "عملیات اجرایی این پیش‌نویس نامعتبر است" });
+      return Promise.resolve().then(fn).then(function (res) {
+        fire({ type: "committed", draft: publicDraft(d), result: res });
+        return res;
+      });
+    },
+    cancel: function (id) {
+      var d = Pending.map[id];
+      if (!d) return Promise.resolve({ ok: false, message: "پیش‌نویس یافت نشد" });
+      delete Pending.map[id];
+      fire({ type: "cancelled", draft: publicDraft(d) });
+      return Promise.resolve({ ok: true, cancelled: true });
+    },
+    activeCount: function () { var n = 0; for (var k in Pending.map) if (Object.prototype.hasOwnProperty.call(Pending.map, k)) n++; return n; }
+  };
+  V.Pending = {
+    confirm: Pending.confirm,
+    cancel: Pending.cancel,
+    get: Pending.get,
+    activeCount: Pending.activeCount
+  };
+
+  function publicDraft(d) {
+    return { id: d.id, kind: d.kind, title: d.title, summary: d.summary, lines: clone(d.lines || []), totals: clone(d.totals || null), createdAt: d.createdAt };
+  }
+
+  /* رویدادهای داخلی برای رابط کاربری */
+  var listeners = [];
+  V.subscribe = function (fn) { listeners.push(fn); return function () { var i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); }; };
+  function fire(ev) {
+    ev = ev || {};
+    for (var i = 0; i < listeners.length; i++) { try { listeners[i](ev); } catch (e) {} }
+    try {
+      if (typeof global.dispatchEvent === "function" && typeof global.CustomEvent === "function")
+        global.dispatchEvent(new global.CustomEvent("zen-voice-event", { detail: ev }));
+    } catch (e) {}
+  }
+
+  /* ============================================================
+     §5-ب  مجری ابزارها (Tool Executors) — دادهٔ واقعی، بدون Mock
+     ============================================================ */
+  function fmtP(row) { return row ? (row.name || "") + (row.code ? " (کد: " + row.code + ")" : "") : ""; }
+
+  var EXEC = {
+
+    /* ---------- جستجوی کالا/خدمت/طرف‌حساب ---------- */
+    search_inventory_and_parties: function (args) {
+      args = args || {};
+      var q = String(args.query == null ? "" : args.query).trim();
+      if (!q) return Promise.resolve({ ok: false, message: "عبارت جستجو خالی بود" });
+      var kind = String(args.kind || "all").toLowerCase();
+      if (["product", "service", "person", "all"].indexOf(kind) < 0) kind = "all";
+      var qAlt = PURE.toLatinDigits(q);
+      var out = { ok: true, query: q, products: [], services: [], persons: [], note: "" };
+
+      function productsOnce(query2) {
+        if (kind !== "product" && kind !== "all") return Promise.resolve();
+        return fetchProducts(query2).then(function (r) {
+          out.products = (r.rows || []).slice(0, SEARCH_LIMIT).map(function (row) { return row; });
+          if (r.error) out.note = r.error;
+          return null;
+        });
+      }
+      function servicesOnce() {
+        if (kind !== "service" && kind !== "all") return Promise.resolve();
+        return apiFetch("GET", "/api/crud/service?q=" + encodeURIComponent(q)).then(function (r) {
+          var rows = (r.ok && isArr(r.json.rows)) ? r.json.rows : [];
+          out.services = rows.slice(0, SEARCH_LIMIT).map(function (row) {
+            return { id: row.id, name: row.name, price: Number(row.price) || 0 };
+          });
+          return null;
+        });
+      }
+      function personsOnce() {
+        if (kind !== "person" && kind !== "all") return Promise.resolve();
+        return apiFetch("GET", "/api/crud/person?q=" + encodeURIComponent(q)).then(function (r) {
+          var rows = (r.ok && isArr(r.json.rows)) ? r.json.rows : [];
+          out.persons = rows.slice(0, SEARCH_LIMIT).map(function (row) {
+            return { id: row.id, name: row.name, code: row.code || "", type: row.type || "", mobile: row.mobile || row.tel || "" };
+          });
+          return null;
+        });
+      }
+      return productsOnce(q).then(function () {
+        return Promise.all([servicesOnce(), personsOnce()]);
+      }).then(function () {
+        /* جستجوی دوم با واریانت ارقام لاتین اگر نتیجه‌ای نبود */
+        var empty = (kind === "product" || kind === "all") && !out.products.length;
+        if (empty && qAlt !== q) {
+          return productsOnce(qAlt).then(function () {
+            if (out.products.length) out.note = "با واریانت ارقام لاتین یافت شد";
+            return out;
+          });
+        }
+        return out;
+      }).then(function (res) {
+        if (!res) return out;
+        out.matchedAny = !!(out.products.length || out.services.length || out.persons.length);
+        if (!out.matchedAny) out.note = out.note || "موردی یافت نشد — از کاربر ثبت دقیق‌تر یا ثبت کالای جدید را بخواه";
+        return out;
+      });
+    },
+
+    /* ---------- استعلام موجودی و قیمت ---------- */
+    get_stock_and_price_report: function (args) {
+      args = args || {};
+      var lowOnly = args.lowOnly === true || args.lowOnly === "true";
+      if (lowOnly) {
+        return apiFetch("GET", "/api/reports/low-stock").then(function (r) {
+          if (!r.ok) return { ok: false, message: errMsg(r) };
+          return { ok: true, report: "low-stock", rows: capList(r.json.rows || []), note: "کالاهای کم‌موجود" };
+        });
+      }
+      var pid = args.productId ? String(args.productId) : "";
+      var pname = String(args.productName || "").trim();
+      var url = "/api/reports/inventory" + (pname ? ("?q=" + encodeURIComponent(pname)) : "");
+      return apiFetch("GET", url).then(function (r) {
+        if (!r.ok) return { ok: false, message: errMsg(r) };
+        var rows = isArr(r.json.rows) ? r.json.rows : [];
+        if (pid) rows = rows.filter(function (row) { return String(row.id) === pid; });
+        if (!rows.length && pid) {
+          /* با شناسه جستجو نتیجه نداد — از crud مستقیم */
+          return fetchProductById(pid).then(function (p) {
+            if (!p.ok) return { ok: false, message: p.message };
+            return { ok: true, rows: [{ id: p.row.id, name: p.row.name, sellPrice: Number(p.row.sellPrice) || 0, buyPrice: Number(p.row.buyPrice) || 0, amount: null, min: Number(p.row.minAmount) || 0, low: false }], note: "موجودی فعلی از گزارش انبار در دسترس نبود" };
+          });
+        }
+        return { ok: true, rows: capList(rows), note: rows.length ? "" : "کالایی با این مشخصات یافت نشد" };
+      });
+    },
+
+    /* ---------- گزارش مالی ---------- */
+    get_financial_report: function (args) {
+      args = args || {};
+      var kind = String(args.report || "summary");
+      var qs = [];
+      if (args.from) qs.push("from=" + encodeURIComponent(String(args.from)));
+      if (args.to) qs.push("to=" + encodeURIComponent(String(args.to)));
+      var map = { profit_loss: "profit-loss", summary: "summary-report", persons_balance: "persons-balance" };
+      var path = map[kind] || "summary-report";
+      return apiFetch("GET", "/api/reports/" + path + (qs.length ? ("?" + qs.join("&")) : "")).then(function (r) {
+        if (!r.ok) return { ok: false, message: errMsg(r) };
+        var j = r.json || {};
+        var out = { ok: true, report: path };
+        for (var k in j) {
+          if (!Object.prototype.hasOwnProperty.call(j, k)) continue;
+          if (isArr(j[k])) { out[k] = capList(j[k]); out[k + "Count"] = j[k].length; }
+          else out[k] = j[k];
+        }
+        return out;
+      });
+    },
+
+    /* ---------- تغییر قیمت (تغییردهنده) ---------- */
+    update_product_price: function (args) {
+      args = args || {};
+      var pid = String(args.productId || "");
+      var ptype = String(args.priceType || "").toUpperCase() === "BUY" ? "BUY" : "SELL";
+      var newPrice = PURE.normalizeNumericArg(args.newPrice);
+      if (!pid) return Promise.resolve({ ok: false, message: "شناسهٔ کالا داده نشد — ابتدا کالا را جستجو کن" });
+      if (newPrice == null || newPrice <= 0) return Promise.resolve({ ok: false, message: "قیمت جدید نامعتبر است: " + String(args.newPrice) });
+      var field = ptype === "SELL" ? "sellPrice" : "buyPrice";
+      var fieldLabel = ptype === "SELL" ? "فروش" : "خرید";
+      return fetchProductById(pid).then(function (p) {
+        if (!p.ok) return { ok: false, message: p.message };
+        var row = p.row;
+        var oldPrice = Number(row[field]) || 0;
+        function execute() {
+          var body = { id: pid };
+          body[field] = newPrice;
+          return apiFetch("PUT", "/api/crud/product", body).then(function (r) {
+            if (!r.ok) return { ok: false, message: errMsg(r) };
+            return { ok: true, committed: true, action: "price", product: row.name, priceType: fieldLabel, oldPrice: oldPrice, newPrice: newPrice, summary: "قیمت " + fieldLabel + " «" + row.name + "» از " + fmtPrice(oldPrice) + " به " + fmtPrice(newPrice) + " تومان تغییر کرد" };
+          });
+        }
+        var details = {
+          ok: true, preview: true, action: "price", productId: pid,
+          product: row.name, priceType: fieldLabel, oldPrice: oldPrice, newPrice: newPrice,
+          summary: "تغییر قیمت " + fieldLabel + " «" + row.name + "»: " + fmtPrice(oldPrice) + " ← " + fmtPrice(newPrice) + " تومان"
+        };
+        return finishMutating("price", details, {
+          title: "تغییر قیمت " + fieldLabel,
+          lines: [
+            { label: "کالا", value: row.name },
+            { label: "قیمت قبلی " + fieldLabel, value: fmtPrice(oldPrice) + " تومان" },
+            { label: "قیمت جدید " + fieldLabel, value: fmtPrice(newPrice) + " تومان" }
+          ],
+          execute: execute
+        });
+      });
+    },
+
+    /* ---------- سند انبار (تغییردهنده) ---------- */
+    create_stock_movement: function (args) {
+      args = args || {};
+      var kind = String(args.kind || "").toUpperCase();
+      var kindLabels = { ENTER: "ورود کالا", EXIT: "خروج کالا", ENTER_BACK: "برگشت ورود", EXIT_BACK: "برگشت خروج" };
+      if (!kindLabels[kind]) return Promise.resolve({ ok: false, message: "نوع سند انبار نامعتبر است: " + String(args.kind) });
+      var pid = String(args.productId || "");
+      var count = PURE.normalizeNumericArg(args.count);
+      var desc = String(args.desc || "").trim();
+      if (!pid) return Promise.resolve({ ok: false, message: "شناسهٔ کالا داده نشد — ابتدا کالا را جستجو کن" });
+      if (count == null || count <= 0) return Promise.resolve({ ok: false, message: "مقدار نامعتبر است: " + String(args.count) });
+      return Promise.all([fetchProductById(pid), (args.storeId ? Promise.resolve({ ok: true, id: String(args.storeId), name: "" }) : fetchDefaultStore())]).then(function (rs) {
+        var p = rs[0], st = rs[1];
+        if (!p.ok) return { ok: false, message: p.message };
+        if (!st.ok) return { ok: false, message: st.message };
+        var today = PURE.todayJalaliInfo().date;
+        function execute() {
+          return apiFetch("POST", "/api/store-docs", {
+            kind: kind, personId: null, date: today, storeId: st.id,
+            desc: desc || ("سند صوتی " + kindLabels[kind]),
+            items: [{ productId: pid, count: count, text: desc || "" }]
+          }).then(function (r) {
+            if (!r.ok) return { ok: false, message: errMsg(r) };
+            var doc = r.json.doc || r.json.row || {};
+            return { ok: true, committed: true, action: "store", kind: kind, kindLabel: kindLabels[kind], product: p.row.name, count: count, date: today, store: st.name || st.id, docNumber: doc.number || null, summary: "سند " + kindLabels[kind] + " «" + p.row.name + "» به مقدار " + count + " در تاریخ " + today + " ثبت شد" };
+          });
+        }
+        var details = {
+          ok: true, preview: true, action: "store", productId: pid, kindLabel: kindLabels[kind],
+          product: p.row.name, count: count, date: today, store: st.name || st.id,
+          summary: "پیش‌نویس سند " + kindLabels[kind] + " «" + p.row.name + "» به مقدار " + count + " در " + (st.name || "انبار پیش‌فرض")
+        };
+        return finishMutating("store", details, {
+          title: "سند " + kindLabels[kind],
+          lines: [
+            { label: "کالا", value: p.row.name },
+            { label: "مقدار", value: String(count) },
+            { label: "انبار", value: st.name || "پیش‌فرض" },
+            { label: "تاریخ", value: today },
+            { label: "توضیح", value: desc || "—" }
+          ],
+          execute: execute
+        });
+      });
+    },
+
+    /* ---------- فاکتور فروش/خرید (تغییردهنده) ---------- */
+    create_invoice_draft_or_commit: function (args) {
+      args = args || {};
+      var KINDS = ["SELL", "BUY", "SELL_BACK", "BUY_BACK"];
+      var KIND_LABELS = { SELL: "فروش", BUY: "خرید", SELL_BACK: "برگشت از فروش", BUY_BACK: "برگشت از خرید" };
+      var kind = String(args.kind || "SELL").toUpperCase();
+      if (KINDS.indexOf(kind) < 0) return Promise.resolve({ ok: false, message: "نوع فاکتور نامعتبر است: " + String(args.kind) });
+      var kindLabel = KIND_LABELS[kind];
+      var personId = String(args.personId || "");
+      var items = isArr(args.items) ? args.items : [];
+      if (!personId) return Promise.resolve({ ok: false, message: "طرف‌حساب داده نشد — ابتدا با جستجو id را بگیر" });
+      if (!items.length) return Promise.resolve({ ok: false, message: "حداقل یک ردیف کالا لازم است" });
+      if (items.length > MAX_INVOICE_ITEMS) return Promise.resolve({ ok: false, message: "حداکثر " + MAX_INVOICE_ITEMS + " ردیف در یک فاکتور صوتی مجاز است" });
+      var invDiscount = PURE.normalizeNumericArg(args.discount) || 0;
+      var payRaw = String(args.payType || "نقدی").trim();
+      var payType = ["نقدی", "نسیه", "کارت"].indexOf(payRaw) >= 0 ? payRaw : "نقدی";
+      var desc = String(args.desc || "").trim();
+
+      /* اعتبارسنجی واقعی همهٔ ردیف‌ها (ترتیبی — کوچک و مطمئن) */
+      var validated = [];
+      function validateItem(i) {
+        if (i >= items.length) return Promise.resolve(null);
+        var it = items[i] || {};
+        var pid = String(it.productId || "");
+        var count = PURE.normalizeNumericArg(it.count);
+        if (!pid) return Promise.resolve({ error: "ردیف " + (i + 1) + ": شناسهٔ کالا داده نشد" });
+        if (count == null || count <= 0) return Promise.resolve({ error: "ردیف " + (i + 1) + ": تعداد نامعتبر («" + String(it.count) + "»)" });
+        return fetchProductById(pid).then(function (p) {
+          if (!p.ok) return { error: "ردیف " + (i + 1) + ": " + p.message };
+          var row = p.row;
+          var price = PURE.normalizeNumericArg(it.unitPrice);
+          if (price == null || price <= 0) {
+            price = (kind === "SELL" || kind === "SELL_BACK") ? (Number(row.sellPrice) || 0) : (Number(row.buyPrice) || 0);
+          }
+          var disc = PURE.normalizeNumericArg(it.discount) || 0;
+          var tax = PURE.normalizeNumericArg(it.tax);
+          tax = (tax == null || tax < 0 || tax > 100) ? 0 : tax;
+          validated.push({
+            productId: pid, title: row.name, count: count, unitPrice: price,
+            discount: disc, tax: tax,
+            rowTotal: round0(count * price - disc)
+          });
+          return validateItem(i + 1);
+        });
+      }
+      return fetchPersonById(personId).then(function (pr) {
+        if (!pr.ok) return { ok: false, message: pr.message };
+        var person = pr.row;
+        return validateItem(0).then(function (err) {
+          if (err) return { ok: false, message: err.error };
+          var totals = PURE.computeInvoiceTotals(validated, invDiscount);
+          var today = PURE.todayJalaliInfo();
+          function execute() {
+            return apiFetch("POST", "/api/invoices", {
+              kind: kind, personId: personId, date: today.date, discount: invDiscount,
+              payType: payType, desc: desc || ("ثبت صوتی فاکتور " + kindLabel),
+              items: validated.map(function (v) {
+                return { productId: v.productId, title: v.title, count: v.count, unitPrice: v.unitPrice, discount: v.discount, tax: v.tax, text: "" };
+              })
+            }).then(function (r) {
+              if (!r.ok) return { ok: false, message: errMsg(r) };
+              var inv = r.json.invoice || {};
+              return {
+                ok: true, committed: true, action: "invoice", kind: kind, kindLabel: kindLabel,
+                person: person.name, itemsCount: validated.length, total: totals.total,
+                invoiceNumber: inv.number || null, invoiceId: inv.id || null, date: today.date, payType: payType,
+                summary: "فاکتور " + kindLabel + " شماره " + (inv.number || "—") + " برای «" + person.name + "» با جمع کل " + fmtPrice(totals.total) + " تومان ثبت شد"
+              };
+            });
+          }
+          var itemLines = validated.map(function (v, idx) {
+            return { label: "ردیف " + (idx + 1), value: v.title + " — " + v.count + " × " + fmtPrice(v.unitPrice) + (v.discount ? " (تخفیف " + fmtPrice(v.discount) + ")" : "") + " = " + fmtPrice(v.rowTotal) };
+          });
+          var details = {
+            ok: true, preview: true, action: "invoice", kind: kind, kindLabel: kindLabel,
+            person: person.name, itemsCount: validated.length, totals: totals, payType: payType, date: today.date,
+            summary: "پیش‌نویس فاکتور " + kindLabel + " برای «" + person.name + "» با " + validated.length + " ردیف — جمع کل " + fmtPrice(totals.total) + " تومان"
+          };
+          return finishMutating("invoice", details, {
+            title: "فاکتور " + kindLabel + " — " + person.name,
+            lines: itemLines.concat([
+              { label: "تاریخ", value: today.date },
+              { label: "تسویه", value: payType },
+              { label: "جمع اقلام", value: fmtPrice(totals.sub) + " تومان" },
+              { label: "مالیات", value: fmtPrice(totals.taxAmount) + " تومان" },
+              { label: "تخفیف کل", value: fmtPrice(invDiscount) + " تومان" },
+              { label: "جمع کل نهایی", value: fmtPrice(totals.total) + " تومان" }
+            ]),
+            totals: totals,
+            execute: execute
+          });
+        });
+      });
+    },
+
+    /* ---------- تاریخ و ساعت شمسی دستگاه ---------- */
+    get_today_jalali_info: function () {
+      return Promise.resolve(Object.assign({ ok: true }, PURE.todayJalaliInfo()));
+    }
+  };
+
+  /* مسیر مشترک ابزارهای تغییردهنده — احترام به حالت تایید مالی */
+  function finishMutating(kind, details, draft) {
+    if (!settings) loadSettings();
+    if (settings.commitMode === "AUTO_COMMIT") {
+      return Promise.resolve().then(draft.execute).then(function (res) {
+        fire({ type: "committed", draft: { id: null, kind: kind, title: draft.title, summary: draft.summary, lines: clone(draft.lines || []), totals: clone(draft.totals || null) }, result: res });
+        return res;
+      });
+    }
+    draft.kind = kind;
+    var pending = Pending.create(draft);
+    fire({ type: "pending", draft: publicDraft(pending) });
+    return Promise.resolve({
+      ok: true, preview: true, draftId: pending.id, action: kind,
+      summary: details.summary, needsConfirmation: true,
+      note: "پیش‌نویس ساخته شد؛ ثبت نهایی پس از تایید کاربر در کارت پیش‌نمایش انجام می‌شود."
+    });
+  }
+
+  /* نرمال‌سازی آرگومان‌های عددی هر ابزار پیش از اجرا */
+  var NUMERIC_ARGS = {
+    update_product_price: ["newPrice"],
+    create_stock_movement: ["count"],
+    create_invoice_draft_or_commit: [],
+    get_stock_and_price_report: []
+  };
+  function normalizeArgs(name, args) {
+    args = args || {};
+    if (name === "create_invoice_draft_or_commit" && isArr(args.items)) {
+      args.items = args.items.slice(0, MAX_INVOICE_ITEMS);
+      return args;
+    }
+    var fields = NUMERIC_ARGS[name] || [];
+    for (var i = 0; i < fields.length; i++) {
+      var f = fields[i];
+      if (f in args) args[f] = PURE.normalizeNumericArg(args[f]);
+    }
+    return args;
+  }
+
+  /* نقطهٔ ورود عمومی اجرای ابزار — با گیت محدودهٔ مجاز */
+  V.runToolNow = function (name, args) {
+    if (!settings) loadSettings();
+    if (!EXEC[name]) return Promise.resolve({ ok: false, unknownTool: true, message: "ابزار ناشناخته: " + name });
+    if (!toolAllowed(name)) {
+      return Promise.resolve({
+        ok: false, scopeBlocked: true,
+        message: "اجرای «" + name + "» در محدودهٔ مجاز فعلی («" + (SCOPE_LABELS[settings.taskScope] || settings.taskScope) + "») مجاز نیست."
+      });
+    }
+    return Promise.resolve().then(function () { return EXEC[name](normalizeArgs(name, args)); });
+  };
+
+  /* ============================================================
+     §7  QuickVoiceRestRunner — حلقهٔ Function Calling چندمرحله‌ای
+     روی ZenAI v1 (:generateContent — مستقیم/پروکسی، همان کلید کاربر)
+     MAX_TOOL_HOPS = 5 + بازتاب عیناً بخش‌های مدل (الزام Gemini 3)
+     ============================================================ */
+  var runnerAbort = null;
+
+  V.isRunning = function () { return !!V._running; };
+
+  V.cancelRun = function () {
+    if (runnerAbort) { try { runnerAbort.abort(); } catch (e) {} return true; }
+    return false;
+  };
+
+  function buildUserParts(opts) {
+    var parts = [];
+    if (opts.audioBase64) {
+      parts.push({ inline_data: { mime_type: "audio/wav", data: String(opts.audioBase64) } });
+      parts.push({ text: String(opts.text || "این فایل صوتی WAV یک دستور حسابداری فارسی است؛ دقیقاً همان خواستهٔ کاربر را اجرا کن.").trim() });
+      return parts;
+    }
+    var t = String(opts.text || "").trim();
+    parts.push({ text: t || "سلام" });
+    return parts;
+  }
+
+  /* پیش‌بررسی: اتصال AI + ورود کاربر به برنامهٔ حسابداری */
+  function preflight(ai) {
+    return ai.validateConnectionReady().then(function (ready) {
+      if (!ready || !ready.ok) {
+        return { ok: false, needAiSetup: true, message: (ready && ready.message) ? ready.message : "اتصال هوش مصنوعی تنظیم نشده است" };
+      }
+      return apiFetch("GET", "/api/crud/unit?q=").then(function (r) {
+        if (r.ok) return { ok: true };
+        if (r.status === 401 || (r.json && /ورود|login|احراز/i.test(String(r.json.error || "")))) {
+          return { ok: false, needLogin: true, message: "ابتدا وارد برنامهٔ حسابداری شوید (ورود با کاربر برنامه)، سپس دوباره دستور صوتی بدهید." };
+        }
+        return { ok: true }; /* خطای دیگر را خود حلقهٔ ابزارها گزارش می‌کند */
+      });
+    });
+  }
+
+  V.runCommand = function (opts) {
+    opts = opts || {};
+    if (!settings) loadSettings();
+    var ai = global.ZenAI;
+    if (!ai || typeof ai.generateContent !== "function") {
+      return Promise.resolve({ ok: false, message: "ماژول هوش مصنوعی (ZenAI) بارگیری نشده است — صفحه را بروزرسانی کنید" });
+    }
+    var t0 = now();
+    var hops = 0;
+    V._running = true;
+    runnerAbort = (typeof AbortController === "function") ? new AbortController() : null;
+    var signal = runnerAbort ? runnerAbort.signal : null;
+
+    fire({ type: "runStart", hasAudio: !!opts.audioBase64, hasText: !!opts.text });
+
+    var contents = [{ role: "user", parts: buildUserParts(opts) }];
+    var decls = PURE.toolDeclarations;
+    var sys = PURE.buildSystemInstruction(settings);
+
+    function finish(res) {
+      V._running = false;
+      res = res || {};
+      res.latencyMs = Math.round(now() - t0);
+      res.hops = hops;
+      fire({ type: "runEnd", ok: !!res.ok, message: res.message || res.text || "" });
+      return res;
+    }
+
+    function callModel(useTools) {
+      var o = {
+        rawContents: contents,
+        system: sys,
+        temperature: 0.2,
+        signal: signal
+      };
+      if (useTools) o.tools = decls;
+      return ai.generateContent(o);
+    }
+
+    function executeCalls(calls) {
+      var frParts = [];
+      var chain = Promise.resolve();
+      calls.forEach(function (call) {
+        chain = chain.then(function () {
+          fire({ type: "toolCall", name: call && call.name, args: clone(call && call.args) });
+          return V.runToolNow(call && call.name, call && call.args).then(function (res) {
+            fire({ type: "toolResult", name: call && call.name, result: clone(res) });
+            frParts.push(PURE.buildFunctionResponsePart(call, res));
+          });
+        });
+      });
+      return chain.then(function () { return frParts; });
+    }
+
+    function loop() {
+      if (signal && signal.aborted) return Promise.resolve(finish({ ok: false, cancelled: true, message: "اجرای دستور لغو شد" }));
+      return callModel(true).then(function (r) {
+        if (!r.ok) return finish({ ok: false, message: r.message || "خطا در ارتباط با مدل" });
+        var calls = (isArr(r.functionCalls) && r.functionCalls.length)
+          ? r.functionCalls
+          : PURE.extractFunctionCalls(r.parts);
+        if (!calls.length) {
+          return finish({ ok: true, text: String(r.text || "").trim(), finalText: String(r.text || "").trim() });
+        }
+        hops += 1;
+        fire({ type: "hop", hop: hops, tools: calls.map(function (c) { return c && c.name; }) });
+        if (hops >= MAX_TOOL_HOPS) {
+          /* سقف گام‌ها — جمع‌بندی نهایی بدون ابزار */
+          contents.push({ role: "model", parts: PURE.mirrorModelParts(r.parts) });
+          contents.push({ role: "user", parts: [{ text: "(سیستم: سقف گام‌های ابزار به پایان رسید. اکنون بدون فراخوانی هیچ ابزاری، وضعیت کنونی را به فارسی و کوتاه جمع‌بندی کن و اگر چیزی ناتمام مانده بگو.)" }] });
+          return callModel(false).then(function (r2) {
+            if (!r2.ok) return finish({ ok: false, message: r2.message || "پس از سقف گام‌های ابزار، جمع‌بندی مدل هم ناموفق بود" });
+            return finish({ ok: true, text: String(r2.text || "").trim(), hopsLimitReached: true });
+          });
+        }
+        contents.push({ role: "model", parts: PURE.mirrorModelParts(r.parts) });
+        return executeCalls(calls).then(function (frParts) {
+          if (!frParts.length) return finish({ ok: false, message: "پاسخ ابزارها خالی بود" });
+          contents.push({ role: "user", parts: frParts });
+          return loop();
+        });
+      }, function (e) {
+        return finish({ ok: false, message: (e && e.message) ? e.message : String(e) });
+      });
+    }
+
+    return preflight(ai).then(function (pre) {
+      if (!pre.ok) return finish(pre);
+      return loop();
+    }, function () {
+      return finish({ ok: false, message: "پیش‌بررسی اتصال ناموفق بود" });
+    });
+  };
+
+  /* ============================================================
+     §8  پل دریافت صدا — دو روش قابل‌انتخاب در تنظیمات
+     GEMINI_AUDIO_HTTP: AudioRecord بومی ۱۶kHz Mono PCM16 → audio/wav → inlineData
+     DEVICE_SPEECH_RECOGNIZER: SpeechRecognizer بومی fa-IR با نتایج لحظه‌ای
+     ============================================================ */
+  var bridgeState = { recording: false, speaking: false, micLevel: 0, elapsed: 0, partial: "", lastSource: "" };
+  V.getBridgeState = function () { return clone(bridgeState); };
+
+  function bridgeReady(method) {
+    var b = global.AndroidBridge;
+    if (!b) return null;
+    if (method === "DEVICE_SPEECH_RECOGNIZER") {
+      return (typeof b.zenSpeechStart === "function") ? b : null;
+    }
+    return (typeof b.zenVoiceStartRecording === "function") ? b : null;
+  }
+
+  V.hasNativeBridge = function () { return !!(global.AndroidBridge && global.AndroidBridge.zenVoiceStartRecording); };
+
+  /* درخواست مجوز میکروفون — نتیجه با رویداد permission برمی‌گردد */
+  var permissionWaiters = [];
+  V.requestMicPermission = function () {
+    var b = global.AndroidBridge;
+    if (!b || typeof b.zenVoiceRequestMicPermission !== "function") return Promise.resolve({ granted: false, noBridge: true });
+    return new Promise(function (resolve) {
+      permissionWaiters.push(resolve);
+      try { b.zenVoiceRequestMicPermission(); } catch (e) {
+        var i = permissionWaiters.indexOf(resolve);
+        if (i >= 0) permissionWaiters.splice(i, 1);
+        resolve({ granted: false, message: String(e) });
+      }
+    });
+  };
+  V.hasMicPermission = function () {
+    var b = global.AndroidBridge;
+    try { return !!(b && typeof b.zenVoiceHasMicPermission === "function" && b.zenVoiceHasMicPermission()); } catch (e) { return false; }
+  };
+
+  function ensureMicPermission() {
+    if (V.hasMicPermission()) return Promise.resolve(true);
+    return V.requestMicPermission().then(function (r) { return !!r.granted; });
+  }
+
+  /* شروع ضبط PCM — سطح صدا با رویداد micLevel لحظه‌ای می‌رسد؛ توقف با V.stopMic */
+  V.startMicRecording = function () {
+    var b = bridgeReady("GEMINI_AUDIO_HTTP");
+    if (!b) {
+      return Promise.resolve({ ok: false, noBridge: true, message: "پل ضبط صدا فقط در اپ اندروید فعال است؛ از روش «تبدیل گفتار روی گوشی» یا ورود متنی استفاده کنید." });
+    }
+    return ensureMicPermission().then(function (granted) {
+      if (!granted) return { ok: false, message: "مجوز میکروفون داده نشده است" };
+      var res = b.zenVoiceStartRecording();
+      if (res === true) { bridgeState.recording = true; bridgeState.micLevel = 0; bridgeState.elapsed = 0; fire({ type: "recordingStart" }); return { ok: true }; }
+      return { ok: false, message: "شروع ضبط ناموفق بود (ممکن است میکروفون اشغال باشد)" };
+    });
+  };
+
+  V.stopMicRecording = function (cancelOnly) {
+    var b = bridgeReady("GEMINI_AUDIO_HTTP");
+    if (!b) return { ok: false };
+    try {
+      if (cancelOnly && typeof b.zenVoiceCancelRecording === "function") { b.zenVoiceCancelRecording(); bridgeState.recording = false; return { ok: true, cancelled: true }; }
+      b.zenVoiceStopRecording();
+    } catch (e) { return { ok: false, message: String(e) }; }
+    return { ok: true };
+  };
+
+  /* شروع تشخیص گفتار دستگاه — partialها با speechPartial می‌آیند */
+  V.startDeviceSpeech = function () {
+    var b = bridgeReady("DEVICE_SPEECH_RECOGNIZER");
+    if (!b) {
+      return Promise.resolve({ ok: false, noBridge: true, message: "سرویس تشخیص گفتار دستگاه در دسترس نیست — روش ضبط را به «ضبط صدا و ارسال به مدل» تغییر دهید یا از ورود متنی استفاده کنید." });
+    }
+    return ensureMicPermission().then(function (granted) {
+      if (!granted) return { ok: false, message: "مجوز میکروفون داده نشده است" };
+      var avail = true;
+      try { if (typeof b.zenSpeechIsAvailable === "function") avail = b.zenSpeechIsAvailable() === true; } catch (e) {}
+      if (!avail) {
+        return { ok: false, noService: true, message: "سرویس گفتار روی این گوشی نصب نیست — روش ضبط را به «ضبط صدا و ارسال به مدل» تغییر دهید." };
+      }
+      var res = b.zenSpeechStart();
+      if (res === true) { bridgeState.speaking = true; bridgeState.partial = ""; fire({ type: "speechStart" }); return { ok: true }; }
+      return { ok: false, message: "شروع تشخیص گفتار ناموفق بود" };
+    });
+  };
+  V.stopDeviceSpeech = function () {
+    var b = bridgeReady("DEVICE_SPEECH_RECOGNIZER");
+    try { if (b && typeof b.zenSpeechStop === "function") b.zenSpeechStop(); } catch (e) {}
+    bridgeState.speaking = false;
+    return { ok: true };
+  };
+
+  /* نقاط ورود بومی به JS — از Java با evaluateJavascript صدا زده می‌شود */
+  var bridgeHandlers = [];
+  V.addBridgeHandler = function (fn) { bridgeHandlers.push(fn); return function () { var i = bridgeHandlers.indexOf(fn); if (i >= 0) bridgeHandlers.splice(i, 1); }; };
+  function dispatchBridge(ev) {
+    for (var i = 0; i < bridgeHandlers.length; i++) { try { bridgeHandlers[i](ev); } catch (e) {} }
+    fire({ type: "bridge", event: ev });
+  }
+
+  var audioWaiter = null;
+  /* نقطهٔ ورود بومی به JS — از Java با evaluateJavascript فراخوانی می‌شود؛
+     ورودی می‌تواند رشتهٔ JSON یا خود آبجکت باشد (پل بومی آبجکت literal می‌فرستد) */
+  global.zenVoiceBridgeEvent = function (jsonText) {
+    var ev = null;
+    try { ev = (typeof jsonText === "string") ? JSON.parse(jsonText) : jsonText; } catch (e) { return; }
+    if (!ev || !ev.type) return;
+    if (ev.type === "micLevel") {
+      bridgeState.micLevel = Math.max(0, Math.min(1, Number(ev.level) || 0));
+      bridgeState.elapsed = Number(ev.seconds) || 0;
+      bridgeState.lastSource = ev.source || bridgeState.lastSource;
+    } else if (ev.type === "micPcm") {
+      bridgeState.recording = false;
+      bridgeState.micLevel = 0;
+      var secs = Number(ev.seconds) || 0;
+      var pcmB64 = String(ev.base64 || "");
+      if (audioWaiter) { var w = audioWaiter; audioWaiter = null; w({ ok: true, seconds: secs, pcmBase64: pcmB64 });
+        dispatchBridge({ type: "micReady", seconds: secs, source: ev.source || "" });
+      } else if (secs < MIN_VALID_SECONDS) {
+        dispatchBridge({ type: "micError", message: "صدایی ضبط نشد — دوباره و کمی طولانی‌تر بگویید" });
+      } else {
+        /* بدون waiter (مثلاً توقف خودکار بومی) — داده همراه رویداد می‌آید */
+        dispatchBridge({ type: "micReady", seconds: secs, source: ev.source || "", pcmBase64: pcmB64 });
+      }
+    } else if (ev.type === "micError") {
+      bridgeState.recording = false;
+      if (audioWaiter) { var w2 = audioWaiter; audioWaiter = null; w2({ ok: false, message: ev.message || "خطا در ضبط صدا" }); }
+      dispatchBridge({ type: "micError", message: ev.message || "خطا در ضبط صدا" });
+    } else if (ev.type === "speechPartial") {
+      bridgeState.partial = String(ev.text || "");
+      dispatchBridge({ type: "speechPartial", text: bridgeState.partial });
+    } else if (ev.type === "speechFinal") {
+      bridgeState.speaking = false;
+      var text = String(ev.text || "").trim() || bridgeState.partial;
+      bridgeState.partial = "";
+      dispatchBridge({ type: "speechFinal", text: text });
+    } else if (ev.type === "speechError") {
+      bridgeState.speaking = false;
+      dispatchBridge({ type: "speechError", code: ev.code, message: ev.message || "خطا در تشخیص گفتار" });
+    } else if (ev.type === "permission") {
+      var granted = ev.granted === true;
+      while (permissionWaiters.length) {
+        var w3 = permissionWaiters.shift();
+        try { w3({ granted: granted }); } catch (e) {}
+      }
+      dispatchBridge({ type: "permission", granted: granted });
+    }
+  };
+
+  /* ضبط → WAV base64 آمادهٔ مدل */
+  V.recordCommandAudio = function () {
+    return V.startMicRecording().then(function (st) {
+      if (!st.ok) return st;
+      return new Promise(function (resolve) {
+        audioWaiter = function (r) { resolve(r); };
+      });
+    });
+  };
+
+  /* ============================================================
+     §9  رابط کاربری — BottomSheet فرمان صوتی (هم‌طراز پوستهٔ Zen)
+     ============================================================ */
+  function initUi() {
+    if (typeof document === "undefined") return;
+    var doc = document;
+    if (doc.getElementById("zen-voice-style")) return;
+
+    var style = doc.createElement("style");
+    style.id = "zen-voice-style";
+    style.textContent = [
+      ".zv-overlay{position:fixed;inset:0;background:rgba(9,14,26,.55);z-index:99990;display:flex;align-items:flex-end;justify-content:center;backdrop-filter:blur(2px)}",
+      ".zv-sheet{width:100%;max-width:560px;max-height:94vh;overflow-y:auto;background:var(--background,#ffffff);color:var(--foreground,#0f172a);border-radius:20px 20px 0 0;box-shadow:0 -12px 40px rgba(0,0,0,.28);padding:14px 16px 18px;direction:rtl;font-family:inherit;-webkit-overflow-scrolling:touch}",
+      ".zv-head{display:flex;align-items:center;gap:8px;margin-bottom:10px}",
+      ".zv-title{font-weight:800;font-size:16px;flex:1}",
+      ".zv-pill{display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:4px 9px;border-radius:999px;background:var(--muted,#f1f5f9);color:var(--muted-foreground,#475569);white-space:nowrap;max-width:52%;overflow:hidden;text-overflow:ellipsis}",
+      ".zv-dot{width:7px;height:7px;border-radius:50%;background:#22c55e;flex:none}",
+      ".zv-dot.off{background:#94a3b8}.zv-dot.err{background:#ef4444}",
+      ".zv-icon-btn{border:none;background:var(--muted,#f1f5f9);color:inherit;border-radius:10px;width:34px;height:34px;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:16px;flex:none}",
+      ".zv-viz{display:flex;flex-direction:column;align-items:center;gap:8px;padding:8px 0 2px}",
+      ".zv-canvas{width:132px;height:132px}",
+      ".zv-hint{font-size:12px;color:var(--muted-foreground,#64748b);text-align:center;min-height:16px}",
+      ".zv-partial{width:100%;min-height:38px;font-size:13px;line-height:1.7;text-align:center;color:var(--foreground,#0f172a);background:var(--muted,#f8fafc);border:1px dashed var(--border,#e2e8f0);border-radius:12px;padding:8px 10px;display:none}",
+      ".zv-status{font-size:12px;color:var(--muted-foreground,#64748b);text-align:center;min-height:18px;margin:2px 0}",
+      ".zv-mic{width:74px;height:74px;border-radius:50%;border:none;cursor:pointer;display:flex;align-items:center;justify-content:center;color:#fff;background:#2563eb;box-shadow:0 6px 18px rgba(37,99,235,.4);transition:transform .12s ease,box-shadow .2s}",
+      ".zv-mic:active{transform:scale(.95)}",
+      ".zv-mic.listening{background:#ef4444;box-shadow:0 0 0 10px rgba(239,68,68,.14),0 6px 18px rgba(239,68,68,.4);animation:zv-pulse 1.4s ease-in-out infinite}",
+      ".zv-mic.processing{background:#64748b;opacity:.85;pointer-events:none}",
+      "@keyframes zv-pulse{0%,100%{box-shadow:0 0 0 8px rgba(239,68,68,.12)}50%{box-shadow:0 0 0 16px rgba(239,68,68,.05)}}",
+      ".zv-cards{display:flex;flex-direction:column;gap:10px;margin-top:10px}",
+      ".zv-card{border:1px solid var(--border,#e2e8f0);border-radius:14px;padding:10px 12px;font-size:12.5px;line-height:1.9;background:var(--card,#fff)}",
+      ".zv-card .zv-card-title{font-weight:800;font-size:13px;margin-bottom:4px;display:flex;gap:6px;align-items:center}",
+      ".zv-card.info{border-color:#bfdbfe}.zv-card.info .zv-card-title{color:#1d4ed8}",
+      ".zv-card.ok{border-color:#86efac;background:#f0fdf4}.zv-card.ok .zv-card-title{color:#15803d}",
+      ".zv-card.warn{border-color:#fcd34d;background:#fffbeb}.zv-card.warn .zv-card-title{color:#b45309}",
+      ".zv-card.err{border-color:#fecaca;background:#fef2f2}.zv-card.err .zv-card-title{color:#b91c1c}",
+      ".zv-row{display:flex;justify-content:space-between;gap:10px}",
+      ".zv-row .zv-k{color:var(--muted-foreground,#64748b);flex:none}",
+      ".zv-row .zv-v{font-weight:600;text-align:left;word-break:break-word}",
+      ".zv-btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}",
+      ".zv-btn{flex:1;min-width:130px;border:none;border-radius:12px;padding:11px 12px;font-size:13px;font-weight:700;cursor:pointer}",
+      ".zv-btn.primary{background:#16a34a;color:#fff;box-shadow:0 4px 12px rgba(22,163,74,.3)}",
+      ".zv-btn.ghost{background:var(--muted,#f1f5f9);color:var(--foreground,#0f172a)}",
+      ".zv-btn.blue{background:#2563eb;color:#fff}",
+      ".zv-btn:disabled{opacity:.55;pointer-events:none}",
+      ".zv-settings{display:none;border:1px solid var(--border,#e2e8f0);border-radius:14px;padding:10px 12px;margin-bottom:10px;font-size:12px}",
+      ".zv-settings.open{display:block}",
+      ".zv-set-title{font-weight:800;font-size:12px;margin:8px 0 6px;color:var(--muted-foreground,#475569)}",
+      ".zv-seg{display:flex;flex-direction:column;gap:6px}",
+      ".zv-seg-btn{border:1px solid var(--border,#e2e8f0);background:var(--card,#fff);color:inherit;border-radius:10px;padding:8px 10px;text-align:right;font-size:12px;cursor:pointer;line-height:1.7}",
+      ".zv-seg-btn.sel{border-color:#2563eb;background:#eff6ff;font-weight:700}",
+      ".zv-inputrow{display:flex;gap:8px;margin-top:12px}",
+      ".zv-input{flex:1;border:1px solid var(--border,#e2e8f0);border-radius:12px;padding:11px 12px;font-size:13px;font-family:inherit;background:var(--card,#fff);color:inherit;direction:rtl}",
+      ".zv-send{border:none;border-radius:12px;background:#2563eb;color:#fff;padding:0 16px;font-weight:700;cursor:pointer;font-size:13px}",
+      ".zv-toolslog{font-size:11px;color:var(--muted-foreground,#64748b);margin-top:6px;min-height:14px;text-align:center}"
+    ].join("\n");
+    doc.head.appendChild(style);
+
+    var ov = doc.createElement("div");
+    ov.className = "zv-overlay";
+    ov.style.display = "none";
+    ov.id = "zen-voice-overlay";
+
+    var sheet = doc.createElement("div");
+    sheet.className = "zv-sheet";
+    sheet.dir = "rtl";
+
+    /* ---------- سربرگ: عنوان + وضعیت اتصال/مدل + تنظیمات ---------- */
+    var head = doc.createElement("div");
+    head.className = "zv-head";
+    var title = doc.createElement("div");
+    title.className = "zv-title";
+    title.textContent = "فرمان صوتی سریع";
+    var pill = doc.createElement("div");
+    pill.className = "zv-pill";
+    var dot = doc.createElement("span");
+    dot.className = "zv-dot";
+    var pillText = doc.createElement("span");
+    pill.appendChild(dot);
+    pill.appendChild(pillText);
+    var gear = doc.createElement("button");
+    gear.className = "zv-icon-btn";
+    gear.type = "button";
+    gear.title = "تنظیمات فرمان صوتی";
+    gear.textContent = "⚙";
+    var closeBtn = doc.createElement("button");
+    closeBtn.className = "zv-icon-btn";
+    closeBtn.type = "button";
+    closeBtn.title = "بستن";
+    closeBtn.textContent = "✕";
+    head.appendChild(title);
+    head.appendChild(pill);
+    head.appendChild(gear);
+    head.appendChild(closeBtn);
+
+    /* ---------- تنظیمات (روش ضبط / حالت تایید مالی / محدوده) ---------- */
+    var settingsBox = doc.createElement("div");
+    settingsBox.className = "zv-settings";
+
+    function segGroup(title2, options, getKey, setKey) {
+      var t = doc.createElement("div");
+      t.className = "zv-set-title";
+      t.textContent = title2;
+      settingsBox.appendChild(t);
+      var seg = doc.createElement("div");
+      seg.className = "zv-seg";
+      var buttons = [];
+      function refresh() {
+        var cur = V.getSettings()[getKey()];
+        buttons.forEach(function (b) { b.classList.toggle("sel", b.getAttribute("data-val") === cur); });
+      }
+      options.forEach(function (op) {
+        var b = doc.createElement("button");
+        b.type = "button";
+        b.className = "zv-seg-btn";
+        b.setAttribute("data-val", op.value);
+        b.textContent = op.label;
+        b.addEventListener("click", function () {
+          var r = V.updateSettings((function (k, v) { var p = {}; p[k] = v; return p; })(setKey(), op.value));
+          if (r.ok) refresh();
+        });
+        seg.appendChild(b);
+        buttons.push(b);
+      });
+      settingsBox.appendChild(seg);
+      refresh();
+      return refresh;
+    }
+
+    var methodOpts = [
+      { value: "GEMINI_AUDIO_HTTP", label: "ضبط صدا و ارسال به مدل (پیش‌فرض) — بالاترین دقت برای فارسی و نام کالاها" },
+      { value: "DEVICE_SPEECH_RECOGNIZER", label: "تبدیل گفتار به متن روی خود گوشی — سریع‌تر، نیازمند سرویس گفتار" }
+    ];
+    var commitOpts = [
+      { value: "PREVIEW_BEFORE_COMMIT", label: "پیش‌نمایش و تایید قبل از ثبت نهایی (امن — پیشنهادی)" },
+      { value: "AUTO_COMMIT", label: "ثبت مستقیم و فوری (سریع — بدون پیش‌نمایش)" }
+    ];
+    var scopeOpts = [
+      { value: "ALL", label: "همه عملیات" },
+      { value: "READ_ONLY", label: "فقط استعلام و گزارش — بدون تغییر" },
+      { value: "INVOICES_ONLY", label: "فقط فاکتور فروش/خرید" },
+      { value: "STORE_PRICE_ONLY", label: "فقط انبار و قیمت" }
+    ];
+    segGroup("روش دریافت صدا", methodOpts, function () { return "method"; }, function () { return "method"; });
+    segGroup("حالت ثبت مالی", commitOpts, function () { return "commitMode"; }, function () { return "commitMode"; });
+    segGroup("محدودهٔ مجاز دستورها", scopeOpts, function () { return "taskScope"; }, function () { return "taskScope"; });
+
+    /* ---------- ویزوالایزر دایره‌ای + دکمهٔ بزرگ + متن لحظه‌ای ---------- */
+    var viz = doc.createElement("div");
+    viz.className = "zv-viz";
+    var canvas = doc.createElement("canvas");
+    canvas.className = "zv-canvas";
+    canvas.width = 264; canvas.height = 264;
+    var hint = doc.createElement("div");
+    hint.className = "zv-hint";
+    hint.textContent = "دکمه را بزنید و دستور را بگویید";
+    var partial = doc.createElement("div");
+    partial.className = "zv-partial";
+    var mic = doc.createElement("button");
+    mic.className = "zv-mic";
+    mic.type = "button";
+    mic.title = "شروع/توقف";
+    mic.innerHTML = '<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/><path d="M8 22h8"/></svg>';
+    viz.appendChild(canvas);
+    viz.appendChild(mic);
+    viz.appendChild(partial);
+    viz.appendChild(hint);
+
+    var status = doc.createElement("div");
+    status.className = "zv-status";
+    var toolsLog = doc.createElement("div");
+    toolsLog.className = "zv-toolslog";
+
+    /* ---------- کارت‌های نتیجه ---------- */
+    var cards = doc.createElement("div");
+    cards.className = "zv-cards";
+
+    /* ---------- ورود متن جایگزین ---------- */
+    var inputRow = doc.createElement("div");
+    inputRow.className = "zv-inputrow";
+    var input = doc.createElement("input");
+    input.className = "zv-input";
+    input.type = "text";
+    input.placeholder = "یا دستور را تایپ کنید… مثلاً: موجودی چای خاور را نشان بده";
+    var send = doc.createElement("button");
+    send.className = "zv-send";
+    send.type = "button";
+    send.textContent = "ارسال";
+    inputRow.appendChild(input);
+    inputRow.appendChild(send);
+
+    sheet.appendChild(settingsBox);
+    sheet.appendChild(head);
+    sheet.appendChild(viz);
+    sheet.appendChild(status);
+    sheet.appendChild(toolsLog);
+    sheet.appendChild(cards);
+    sheet.appendChild(inputRow);
+    ov.appendChild(sheet);
+    doc.body.appendChild(ov);
+
+    /* ---------- وضعیت و ویزوالایزر ---------- */
+    var uiState = { phase: "idle" }; /* idle | listening | processing */
+
+    function refreshPill() {
+      var ai = global.ZenAI;
+      var s = ai && typeof ai.getState === "function" ? ai.getState() : null;
+      if (!s) { dot.className = "zv-dot off"; pillText.textContent = "ZenAI بارگیری نشده"; return; }
+      var hasKey = s.hasKey === true;
+      var mode = s.mode === "PROXY" ? "پروکسی" : "مستقیم";
+      dot.className = "zv-dot" + (hasKey ? "" : " off");
+      pillText.textContent = (hasKey ? "متصل" : "بدون کلید") + " — " + mode + " — " + (s.model || "");
+    }
+    function refreshHint() {
+      var s = V.getSettings();
+      if (uiState.phase === "listening") {
+        hint.textContent = s.method === "DEVICE_SPEECH_RECOGNIZER"
+          ? "در حال شنیدن (تبدیل روی گوشی)… دوباره لمس کنید تا بندازید"
+          : "در حال ضبط… دوباره لمس کنید تا ارسال شود (سقف " + s.maxSeconds + " ثانیه)";
+      } else if (uiState.phase === "processing") {
+        hint.textContent = "در حال پردازش دستور…";
+      } else {
+        hint.textContent = "دکمه را بزنید و دستور را بگویید — روش فعلی: " + (s.method === "DEVICE_SPEECH_RECOGNIZER" ? "گفتار روی گوشی" : "ضبط و ارسال به مدل");
+      }
+    }
+
+    var rafId = 0;
+    function draw() {
+      var ctx = canvas.getContext && canvas.getContext("2d");
+      if (ctx) {
+        var w = canvas.width, h = canvas.height, cx = w / 2, cy = h / 2;
+        ctx.clearRect(0, 0, w, h);
+        var lvl = uiState.phase === "listening" ? bridgeState.micLevel : 0;
+        var base = 46 + lvl * 40;
+        var t = (Date.now() % 1600) / 1600;
+        var ripple = uiState.phase === "listening" ? (12 + 26 * (1 - t)) * (0.35 + lvl) : 0;
+        ctx.lineWidth = 3;
+        if (ripple > 0) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, base + ripple, 0, Math.PI * 2);
+          ctx.strokeStyle = "rgba(239,68,68," + (0.34 * (1 - t) * (0.3 + lvl)).toFixed(3) + ")";
+          ctx.stroke();
+        }
+        var g = ctx.createRadialGradient(cx, cy, 8, cx, cy, base + 6);
+        var listening = uiState.phase === "listening";
+        g.addColorStop(0, listening ? "rgba(239,68,68,.85)" : "rgba(37,99,235,.8)");
+        g.addColorStop(1, listening ? "rgba(239,68,68,.12)" : "rgba(37,99,235,.08)");
+        ctx.beginPath();
+        ctx.arc(cx, cy, base + lvl * 14, 0, Math.PI * 2);
+        ctx.fillStyle = g;
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(cx, cy, base + 6, 0, Math.PI * 2);
+        ctx.strokeStyle = listening ? "rgba(239,68,68,.7)" : "rgba(37,99,235,.55)";
+        ctx.stroke();
+        ctx.fillStyle = listening ? "#ef4444" : "#2563eb";
+        ctx.font = "700 30px Vazirmatn, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        if (uiState.phase === "listening" && bridgeState.elapsed > 0) {
+          ctx.fillText(Math.floor(bridgeState.elapsed) + "s", cx, cy);
+        } else {
+          ctx.fillText("🎙", cx, cy);
+        }
+      }
+      rafId = requestAnimationFrame(draw);
+    }
+    rafId = requestAnimationFrame(draw);
+
+    function setPhase(p) {
+      uiState.phase = p;
+      mic.classList.toggle("listening", p === "listening");
+      mic.classList.toggle("processing", p === "processing");
+      partial.style.display = (p === "listening" && V.getSettings().method === "DEVICE_SPEECH_RECOGNIZER") ? "block" : "none";
+      refreshHint();
+    }
+
+    /* ---------- اجرای دستور متن/صوت ---------- */
+    function showStatus(msg) { status.textContent = msg || ""; }
+
+    function addCard(cls, title2, rows, buttons) {
+      var card = doc.createElement("div");
+      card.className = "zv-card " + (cls || "info");
+      var t = doc.createElement("div");
+      t.className = "zv-card-title";
+      t.textContent = title2;
+      card.appendChild(t);
+      (rows || []).forEach(function (r) {
+        var row = doc.createElement("div");
+        row.className = "zv-row";
+        var k = doc.createElement("span");
+        k.className = "zv-k";
+        k.textContent = r.label;
+        var v = doc.createElement("span");
+        v.className = "zv-v";
+        v.textContent = r.value;
+        row.appendChild(k);
+        row.appendChild(v);
+        card.appendChild(row);
+      });
+      if (buttons && buttons.length) {
+        var bar = doc.createElement("div");
+        bar.className = "zv-btns";
+        buttons.forEach(function (b) {
+          var btn = doc.createElement("button");
+          btn.type = "button";
+          btn.className = "zv-btn " + (b.cls || "ghost");
+          btn.textContent = b.label;
+          btn.addEventListener("click", function () { b.onClick(btn); });
+          bar.appendChild(btn);
+        });
+        card.appendChild(bar);
+      }
+      cards.appendChild(card);
+      cards.scrollTop = cards.scrollHeight;
+      return card;
+    }
+
+    function navigate(label) {
+      try {
+        if (typeof window.zenRun === "function") { window.zenRun(label); return; }
+      } catch (e) {}
+      try { if (typeof window.toast === "function") window.toast("برای مشاهده به بخش «" + label + "» بروید"); } catch (e) {}
+    }
+
+    function renderPending(draft) {
+      addCard("warn", "پیش‌نویس آمادهٔ ثبت — " + (draft.title || ""), (draft.lines || []).map(function (l) { return { label: l.label, value: l.value }; }), [
+        {
+          label: "تایید و ثبت نهایی در سیستم", cls: "primary",
+          onClick: function (btn) {
+            btn.disabled = true;
+            showStatus("در حال ثبت نهایی…");
+            V.Pending.confirm(draft.id).then(function (res) {
+              if (!res || !res.ok) {
+                btn.disabled = false;
+                showStatus("");
+                addCard("err", "ثبت ناموفق", [{ label: "دلیل", value: (res && res.message) || "نامشخص" }], null);
+                return;
+              }
+              showStatus("ثبت شد");
+            });
+          }
+        },
+        {
+          label: "لغو", cls: "ghost",
+          onClick: function (btn) {
+            btn.disabled = true;
+            V.Pending.cancel(draft.id);
+            showStatus("پیش‌نویس لغو شد");
+            btn.closest(".zv-card").style.opacity = "0.5";
+          }
+        }
+      ]);
+    }
+
+    function renderCommitted(res) {
+      var rows = [];
+      if (res.action === "invoice") {
+        rows.push({ label: "فاکتور", value: res.kindLabel || "" });
+        rows.push({ label: "شماره", value: res.invoiceNumber ? String(res.invoiceNumber) : "—" });
+        rows.push({ label: "طرف‌حساب", value: res.person || "" });
+        rows.push({ label: "جمع کل", value: fmtPrice(res.total) + " تومان" });
+        rows.push({ label: "تاریخ", value: res.date || "" });
+      } else if (res.action === "store") {
+        rows.push({ label: "سند", value: res.kindLabel || "" });
+        rows.push({ label: "کالا", value: res.product || "" });
+        rows.push({ label: "مقدار", value: String(res.count) });
+        rows.push({ label: "تاریخ", value: res.date || "" });
+      } else if (res.action === "price") {
+        rows.push({ label: "کالا", value: res.product || "" });
+        rows.push({ label: "قیمت " + (res.priceType || ""), value: fmtPrice(res.oldPrice) + " ← " + fmtPrice(res.newPrice) + " تومان" });
+      } else {
+        rows.push({ label: "وضعیت", value: res.summary || "ثبت شد" });
+      }
+      var openLabel = null;
+      if (res.action === "invoice") openLabel = (res.kind === "BUY" || res.kind === "BUY_BACK") ? "فاکتورهای خرید" : "فاکتورهای فروش";
+      if (res.action === "store") openLabel = (res.kind === "ENTER" || res.kind === "ENTER_BACK") ? "ورود کالا" : "خروج کالا";
+      if (res.action === "price") openLabel = "کالاها";
+      var btns = [];
+      if (openLabel && typeof window.zenRun === "function") {
+        btns.push({ label: "باز کردن سند (" + openLabel + ")", cls: "blue", onClick: function () { navigate(openLabel); } });
+      }
+      addCard("ok", "ثبت شد ✓", rows, btns);
+    }
+
+    function renderFinal(text) {
+      if (!text) return;
+      addCard("info", "پاسخ دستیار", [{ label: "", value: text }], null);
+      /* متن پاسخ در کارت تک‌سلولی خواناتر است */
+      var last = cards.lastChild;
+      if (last) {
+        var rowsBox = last.querySelectorAll(".zv-row");
+        for (var i = 0; i < rowsBox.length; i++) {
+          rowsBox[i].style.display = "block";
+          var v = rowsBox[i].querySelector(".zv-v");
+          if (v) { v.style.fontWeight = "500"; v.style.whiteSpace = "pre-wrap"; }
+        }
+      }
+    }
+
+    function renderBridgeError(msg, suggestMethod) {
+      var rows = [{ label: "پیام", value: msg }];
+      var btns = [];
+      if (suggestMethod) {
+        btns.push({
+          label: "تغییر روش به «ضبط و ارسال به مدل»", cls: "blue",
+          onClick: function () {
+            V.updateSettings({ method: "GEMINI_AUDIO_HTTP" });
+            rebuildSettings();
+            addCard("info", "روش ضبط تغییر کرد", [{ label: "وضعیت", value: "اکنون دکمهٔ میکروفون را بزنید" }], null);
+          }
+        });
+      }
+      addCard("err", "خطا", rows, btns);
+    }
+
+    function rebuildSettings() {
+      while (settingsBox.firstChild) settingsBox.removeChild(settingsBox.firstChild);
+      segGroup("روش دریافت صدا", methodOpts, function () { return "method"; }, function () { return "method"; });
+      segGroup("حالت ثبت مالی", commitOpts, function () { return "commitMode"; }, function () { return "commitMode"; });
+      segGroup("محدودهٔ مجاز دستورها", scopeOpts, function () { return "taskScope"; }, function () { return "taskScope"; });
+    }
+
+    /* ---------- جریان میکروفون/گفتار/متن ---------- */
+    function runFromAudio(rec) {
+      setPhase("processing");
+      showStatus("در حال ارسال صدا به مدل و اجرای دستور…");
+      var wav = PURE.pcm16ToWavBase64(rec.pcmBase64, 16000, 1);
+      V.runCommand({ audioBase64: wav }).then(handleResult);
+    }
+
+    function runFromText(text) {
+      setPhase("processing");
+      showStatus("در حال اجرای دستور…");
+      toolsLog.textContent = "";
+      V.runCommand({ text: text }).then(handleResult);
+    }
+
+    function handleResult(res) {
+      setPhase("idle");
+      showStatus("");
+      if (!res) { renderBridgeError("پاسخی دریافت نشد"); return; }
+      if (!res.ok) {
+        addCard("err", "دستور اجرا نشد", [{ label: "دلیل", value: res.message || "نامشخص" }], null);
+        return;
+      }
+      renderFinal(res.text || "");
+      if (!res.text) showStatus("پاسخ متنی از مدل دریافت نشد");
+    }
+
+    function onMicButton() {
+      if (uiState.phase === "processing") return;
+      if (uiState.phase === "listening") {
+        var s = V.getSettings();
+        if (s.method === "DEVICE_SPEECH_RECOGNIZER") {
+          V.stopDeviceSpeech();
+        } else {
+          var b = bridgeReady("GEMINI_AUDIO_HTTP");
+          if (!audioWaiter && b) {
+            /* هنوز PCM نرسیده — توقف و انتظار برای micPcm */
+            var got = { done: false };
+            audioWaiter = function (r) { got.done = true; if (r.ok) runFromAudio(r); else { setPhase("idle"); showStatus(""); renderBridgeError(r.message || "ضبط ناموفق"); } };
+            V.stopMicRecording(false);
+            setTimeout(function () {
+              if (!got.done && audioWaiter) { audioWaiter = null; setPhase("idle"); showStatus(""); renderBridgeError("پاسخی از میکروفون دریافت نشد"); }
+            }, 2500);
+          } else {
+            V.stopMicRecording(false);
+          }
+        }
+        return;
+      }
+      /* شروع */
+      cards.innerHTML = "";
+      toolsLog.textContent = "";
+      setPhase("listening");
+      showStatus("");
+      var s = V.getSettings();
+      if (s.method === "DEVICE_SPEECH_RECOGNIZER") {
+        V.startDeviceSpeech().then(function (r) {
+          if (!r.ok) { setPhase("idle"); renderBridgeError(r.message, true); }
+        });
+      } else {
+        audioWaiter = null;
+        V.startMicRecording().then(function (r) {
+          if (!r.ok) { setPhase("idle"); renderBridgeError(r.message, true); return; }
+          /* سقف مدت ضبط — auto stop */
+          var sec = Number(s.maxSeconds) || V.MAX_RECORD_SECONDS;
+          setTimeout(function () {
+            if (uiState.phase === "listening" && bridgeState.recording) {
+              var waiter = audioWaiter;
+              audioWaiter = function (r) { if (r.ok) runFromAudio(r); else { setPhase("idle"); renderBridgeError(r.message || "ضبط ناموفق"); } };
+              V.stopMicRecording(false);
+              setTimeout(function () {
+                if (audioWaiter === waiter) { audioWaiter = null; setPhase("idle"); renderBridgeError("پاسخ ضبط دریافت نشد"); }
+              }, 2500);
+            }
+          }, sec * 1000);
+        });
+      }
+    }
+
+    mic.addEventListener("click", onMicButton);
+    send.addEventListener("click", function () {
+      var t = String(input.value || "").trim();
+      if (!t) return;
+      input.value = "";
+      runFromText(t);
+    });
+    input.addEventListener("keydown", function (e) {
+      if (e && e.key === "Enter") { e.preventDefault(); send.click(); }
+    });
+    gear.addEventListener("click", function () {
+      settingsBox.classList.toggle("open");
+    });
+    closeBtn.addEventListener("click", function () { V.closeVoice(); });
+    ov.addEventListener("click", function (e) {
+      if (e.target === ov) V.closeVoice();
+    });
+
+    /* ---------- رویدادهای پل بومی و داخلی ---------- */
+    V.addBridgeHandler(function (ev) {
+      if (!ev) return;
+      if (ev.type === "micLevel") { /* ویزوالایزر از bridgeState می‌خواند */ }
+      else if (ev.type === "micReady") {
+        /* توقف خودکار بومی بدون waiter — مستقیم اجرا شود */
+        if (uiState.phase === "listening" && ev.pcmBase64) runFromAudio({ ok: true, seconds: ev.seconds, pcmBase64: ev.pcmBase64 });
+      }
+      else if (ev.type === "speechPartial") {
+        partial.textContent = ev.text || "";
+      } else if (ev.type === "speechFinal") {
+        partial.textContent = "";
+        if (ev.text) runFromText(ev.text);
+      } else if (ev.type === "speechError") {
+        setPhase("idle");
+        renderBridgeError(ev.message + " — می‌توانید روش ضبط را تغییر دهید یا دستور را تایپ کنید.", true);
+      } else if (ev.type === "micError") {
+        setPhase("idle");
+        showStatus("");
+        renderBridgeError(ev.message, false);
+      }
+    });
+
+    V.subscribe(function (ev) {
+      if (!ev) return;
+      if (ev.type === "pending") { renderPending(ev.draft); }
+      else if (ev.type === "committed") { if (ev.result && ev.result.ok) renderCommitted(ev.result); }
+      else if (ev.type === "toolCall") {
+        toolsLog.textContent = "اجرای: " + (ev.name || "") + "…";
+      } else if (ev.type === "toolResult") {
+        if (ev.result && ev.result.preview) toolsLog.textContent = "پیش‌نویس آماده است — منتظر تایید شما";
+        else if (ev.result && ev.result.ok) toolsLog.textContent = "انجام شد: " + (ev.name || "");
+      } else if (ev.type === "hop") {
+        toolsLog.textContent = "گام " + ev.hop + " از " + V.MAX_TOOL_HOPS + (ev.tools && ev.tools.length ? (" — " + ev.tools.join("، ")) : "");
+      }
+    });
+
+    /* بروزرسانی وضعیت اتصال از ZenAI */
+    if (global.ZenAI && typeof global.ZenAI.subscribe === "function") {
+      global.ZenAI.subscribe(function () { refreshPill(); });
+    }
+    refreshPill();
+    setPhase("idle");
+
+    V.openVoice = function () {
+      ov.style.display = "flex";
+      refreshPill();
+      refreshHint();
+      cards.innerHTML = "";
+      var s = V.getSettings();
+      addCard("info", "راهنمای سریع", [
+        { label: "روش ضبط", value: METHOD_LABELS[s.method] },
+        { label: "ثبت مالی", value: COMMIT_LABELS[s.commitMode] },
+        { label: "محدوده", value: SCOPE_LABELS[s.taskScope] },
+        { label: "مثال", value: "«موجودی چای خاور را بگو» — «فاکتور فروش برای احمدی، ده عدد چای دویست هزار تومان، نسیه» — «قیمت فروش کالفن را بکن سیصد هزار»" }
+      ], null);
+    };
+    V.closeVoice = function () {
+      ov.style.display = "none";
+      if (uiState.phase === "listening") {
+        var s = V.getSettings();
+        if (s.method === "DEVICE_SPEECH_RECOGNIZER") V.stopDeviceSpeech();
+        else V.stopMicRecording(true);
+        setPhase("idle");
+      }
+    };
+    V.isOpenVoice = function () { return ov.style.display !== "none"; };
+  }
+
+  if (typeof document !== "undefined") {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", initUi);
+    } else {
+      initUi();
+    }
+  }
+
+  global.ZenVoice = V;
+  return V;
+})(typeof window !== "undefined" ? window : (typeof globalThis !== "undefined" ? globalThis : this));

@@ -330,6 +330,8 @@
      ۲) قلاب‌های پوسته
      ============================================================ */
   window.zenSmartItemsExt = zenSmartItemsExt;
+  /* برای کارت «باز کردن سند» فرمان صوتی — ناوبری استاندارد ماژول‌ها */
+  window.zenRun = zenRun;
   window.zenCatalogExtras = function () { return ["کالای جدید (سریع)", "شخص جدید (سریع)"]; };
   window.zenQuickAction = function (label) {
     if (label === "کالای جدید (سریع)") {
