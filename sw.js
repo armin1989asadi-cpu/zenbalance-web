@@ -1,8 +1,8 @@
 /* Service Worker — Zenbalance (PWA آفلاین) */
-const CACHE = "zenbalance-v21";
+const CACHE = "zenbalance-v22";
 
 /* نسخهٔ اسکریپت‌های پوسته — باید با ?v= در index.html یکی باشد */
-const V = "?v=21";
+const V = "?v=22";
 
 /* فایل‌های پوسته برنامه که در نصب اول پیش‌بارگذاری می‌شوند.
    URLها دقیقاً با همان ?v= که index.html درخواست می‌کند ذخیره می‌شوند
@@ -18,6 +18,8 @@ const PRECACHE = [
   "/zenbalance-web/zen-ppocr.js" + V,
   "/zenbalance-web/zen-scan.js" + V,
   "/zenbalance-web/zen-voice.js" + V,
+  "/zenbalance-web/zen-voice-boot.js" + V,
+  "/zenbalance-web/zen-voice-web.js" + V,
   "/zenbalance-web/zen-link.js" + V,
   "/zenbalance-web/icons/icon-192.png",
   "/zenbalance-web/icons/icon-512.png",
