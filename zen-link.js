@@ -855,7 +855,7 @@
   window.__zenBack = function () {
     try {
       /* ۱) پنجره‌های خود اپ (به ترتیب لایه) — با closer درست (پاک‌سازی شنونده‌ها) */
-      var sels = [".zen-fab-pop-ov", ".zen-ui-sheet-overlay", ".zen-scan-overlay"];
+      var sels = [".zen-dock-bk", ".zen-fab-pop-ov", ".zen-ui-sheet-overlay", ".zen-scan-overlay"];
       for (var i = 0; i < sels.length; i++) {
         var list = document.querySelectorAll(sels[i]);
         if (list.length) {

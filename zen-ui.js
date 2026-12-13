@@ -973,6 +973,14 @@
         ensureFab();
         showToast("دکمه شناور نمایش داده شد");
       }));
+    } else {
+      foot.appendChild(menuItemRow("مخفی کردن دکمه شناور", "از همین منو می‌توانید دوباره نمایشش دهید", function () {
+        fabCfg.visible = false;
+        jset(K_FAB, fabCfg);
+        if (typeof closeZenDock === "function") closeZenDock();
+        if (fab && fab.isConnected) fab.remove();
+        showToast("دکمه شناور مخفی شد");
+      }));
     }
     foot.appendChild(menuItemRow("اسکن فاکتور خرید", "تبدیل تصویر فاکتور به ورود انبار", function () {
       ui.ov.remove();
@@ -1195,6 +1203,7 @@
       if (!fabDrag.moved && Math.sqrt(dx * dx + dy * dy) > 6) {
         fabDrag.moved = true;
         fab.classList.add("zen-fab-drag");
+        if (zenDockOpen()) closeZenDock(); /* درگ با داک باز — داک بسته شود تا جای‌گذاری کهنه نماند */
       }
       if (fabDrag.moved) {
         fabPos = clampPos({ x: fabDrag.ox + dx, y: fabDrag.oy + dy });
@@ -1209,7 +1218,7 @@
       } else {
         suppressFabClick = true;
         setTimeout(function () { suppressFabClick = false; }, 80);
-        openFabMenu();
+        toggleZenDock();
       }
       fab.classList.remove("zen-fab-drag");
       fabDrag = null;
@@ -1232,228 +1241,562 @@
     if (fabPos) { fabPos = clampPos(fabPos); applyFabPos(); }
   });
 
-  /* منوی دکمه شناور — پاپ‌آپ مینیمال: سوییچ کوچک + لیست اقدامات + دو آیکون */
-  function openFabMenu() {
-    closeAllSheets();
-    var cfg = getFabCfg();
+  /* ============================================================
+     داک شناور مینیمال — نسخهٔ بازسازی‌شده طبق مشخصات کاربر:
+     • کلیک روی دکمهٔ شناور دیگر «پنجره» باز نمی‌کند
+     • یک کادر متنی + دکمهٔ ارسال + آیکون میکروفن به‌صورت عرضی کنار دکمهٔ شناور
+     • بالای دکمهٔ شناور یک پنل عمودی مینیمال با ارتفاع ثابت (مستقل از تعداد گزینه‌ها)
+       برای دسترسی هوشمند به بخش‌ها + گزینه‌های شخصی
+     • فقط یک آیکون چرخ‌دنده کوچک: افزودن/حذف گزینه‌های شخصی در همان باکس عمودی
+       (بدون تب، بدون برگهٔ جدا، بدون متن و توضیح اضافه)
+     ============================================================ */
+  var dock = null;
+  var DOCK_ICONS = {
+    mic: function () {
+      return svgIcon(
+        ["M5 10v1a7 7 0 0 0 14 0v-1", "M12 18v4", "M8 22h8"],
+        [{ tag: "rect", x: 9, y: 2, width: 6, height: 12, rx: 3 }]
+      );
+    },
+    send: function () { return svgIcon(["M22 2 11 13", "M22 2 15 22 11 13 2 9 22 2"]); }
+  };
 
-    var ov = document.createElement("div");
-    ov.className = "zen-ui-sheet-overlay zen-ui-menu-overlay zen-fab-pop-ov";
-    var pop = document.createElement("div");
-    pop.className = "zen-fab-pop";
-    pop.addEventListener("click", function (e) { e.stopPropagation(); });
+  function dockV() { return window.ZenVoice; }
+  function zenDockOpen() { return !!(dock && dock.el && dock.el.isConnected); }
 
-    /* سرِ مینیمال: سوییچ کوچک هوشمند/من + دو آیکون ابزار */
-    var head = document.createElement("div");
-    head.className = "zen-fab-pop-head";
-    var tabs = document.createElement("div");
-    tabs.className = "zen-ui-mode-tabs zen-fab-pop-tabs";
-    var bSmart = document.createElement("button");
-    bSmart.type = "button";
-    bSmart.className = "zen-ui-mode-tab" + (cfg.mode === "smart" ? " zen-ui-mode-tab-active" : "");
-    bSmart.textContent = "هوشمند";
-    var bCustom = document.createElement("button");
-    bCustom.type = "button";
-    bCustom.className = "zen-ui-mode-tab" + (cfg.mode === "custom" ? " zen-ui-mode-tab-active" : "");
-    bCustom.textContent = "گزینه‌های من";
-    bSmart.addEventListener("click", function () {
-      cfg.mode = "smart"; jset(K_FAB, cfg);
-      bSmart.classList.add("zen-ui-mode-tab-active");
-      bCustom.classList.remove("zen-ui-mode-tab-active");
-      renderList();
-    });
-    bCustom.addEventListener("click", function () {
-      cfg.mode = "custom"; jset(K_FAB, cfg);
-      bCustom.classList.add("zen-ui-mode-tab-active");
-      bSmart.classList.remove("zen-ui-mode-tab-active");
-      renderList();
-    });
-    tabs.appendChild(bSmart);
-    tabs.appendChild(bCustom);
-    head.appendChild(tabs);
-
-    var tools = document.createElement("div");
-    tools.className = "zen-fab-pop-tools";
-    var gear = document.createElement("button");
-    gear.type = "button";
-    gear.className = "zen-fab-pop-tool";
-    gear.title = "شخصی‌سازی گزینه‌ها";
-    gear.setAttribute("aria-label", "شخصی‌سازی گزینه‌ها");
-    gear.appendChild(ICONS.gear[0]());
-    gear.addEventListener("click", function () { openFabCustomizer(cfg); });
-    var hide = document.createElement("button");
-    hide.type = "button";
-    hide.className = "zen-fab-pop-tool";
-    hide.title = "مخفی کردن دکمه شناور";
-    hide.setAttribute("aria-label", "مخفی کردن دکمه شناور");
-    hide.appendChild(ICONS.eyeOff[0]());
-    hide.addEventListener("click", function () {
-      cfg.visible = false;
-      jset(K_FAB, cfg);
-      ov.remove();
-      if (fab && fab.isConnected) fab.remove();
-      showToast("دکمه شناور مخفی شد — از منوی «بیشتر» می‌توانید نمایشش دهید");
-    });
-    tools.appendChild(gear);
-    tools.appendChild(hide);
-    head.appendChild(tools);
-    pop.appendChild(head);
-
-    var listWrap = document.createElement("div");
-    listWrap.className = "zen-fab-pop-list";
-    pop.appendChild(listWrap);
-
-    function renderList() {
-      while (listWrap.firstChild) listWrap.removeChild(listWrap.firstChild);
-      if (cfg.mode === "smart") {
-        /* ZenLink v20 — پیوندهای واقعاً مرتبط با هر بخش (نه تکرار دکمه‌های
-           همان صفحه)، فیلترشده با مجوز کاربر؛ fallback: فهرست قدیمی smartItems */
-        var sm = null;
-        try { sm = window.zenSmartItemsExt ? window.zenSmartItemsExt(detectSection()) : null; } catch (eExt) { sm = null; }
-        if (!sm || !sm.items || !sm.items.length) sm = smartItems();
-        var cap = document.createElement("div");
-        cap.className = "zen-fab-pop-cap";
-        cap.textContent = SECTION_NAMES[sm.sec] ? ("این بخش: " + SECTION_NAMES[sm.sec]) : "";
-        if (cap.textContent) listWrap.appendChild(cap);
-        if (!sm.items.length) {
-          listWrap.appendChild(menuItemRow("اقدامی در این بخش یافت نشد", null, function () { openMenuSheet(); }));
-        }
-        sm.items.forEach(function (it) {
-          var cls = it.kind === "next" ? "zen-row-next" : (it.kind === "prev" ? "zen-row-prev" : "");
-          listWrap.appendChild(menuItemRow(it.label, null, it.run, cls));
-        });
-      } else {
-        if (!cfg.items.length) {
-          var cap2 = document.createElement("div");
-          cap2.className = "zen-fab-pop-cap";
-          cap2.textContent = "گزینه‌ای اضافه نشده — با چرخ‌دنده اضافه کنید";
-          listWrap.appendChild(cap2);
-        }
-        cfg.items.forEach(function (label) {
-          listWrap.appendChild(menuItemRow(label, null, function () {
-            /* گزینه‌های سریع ZenLink (کالای جدید سریع/شخص جدید سریع) */
-            try { if (window.zenQuickAction && window.zenQuickAction(label)) return; } catch (eQa) {}
-            runAction(label);
-          }));
-        });
-      }
-    }
-    renderList();
-
-    ov.appendChild(pop);
-    /* منو دقیقاً در امتدادِ همان‌جایی که آیکون شناور قرار دارد باز می‌شود
-       (نه یک جایگاه ثابت): بالا یا پایین دکمه + تراز افقی با دکمه */
-    try { pop.style.visibility = "hidden"; } catch (e0) {}
-    function closeFabPop() {
-      document.removeEventListener("keydown", esc2);
-      if (ov.isConnected) ov.remove();
-    }
-    ov.__zenClose = closeFabPop; /* برای زنجیرهٔ Back اندروید */
-    ov.addEventListener("click", function () { closeFabPop(); });
-    var esc2 = function (e) { if (e.key === "Escape") closeFabPop(); };
-    document.addEventListener("keydown", esc2);
-    document.body.appendChild(ov);
+  function closeZenDock() {
+    if (!dock) return;
+    var d = dock;
+    dock = null;
+    d.unsub.forEach(function (u) { try { u(); } catch (e) {} });
+    if (d.timer) { try { clearTimeout(d.timer); } catch (e) {} }
     try {
-      var mg = 10, gp = 10;
-      var fr = (fab && fab.isConnected) ? fab.getBoundingClientRect()
-        : { left: fabPos.x - FAB_SIZE / 2, top: fabPos.y - FAB_SIZE / 2, right: fabPos.x + FAB_SIZE / 2, bottom: fabPos.y + FAB_SIZE / 2, width: FAB_SIZE, height: FAB_SIZE };
-      var pw = pop.offsetWidth, ph = pop.offsetHeight;
-      var vh = window.innerHeight, vw = window.innerWidth;
-      var lf = fr.left + fr.width / 2 - pw / 2;
-      lf = Math.min(Math.max(lf, mg), Math.max(mg, vw - pw - mg));
-      var tBelow = fr.bottom + gp;
-      var tAbove = fr.top - gp - ph;
-      var tp2, mh;
-      if (tBelow + ph <= vh - mg) { tp2 = tBelow; mh = vh - mg - tp2; }
-      else if (tAbove >= mg) { tp2 = tAbove; mh = tp2 - mg; }
-      else {
-        /* نه بالا نه پایا جا نیست: منو از لبهٔ پایین دکمه شروع می‌شود و داخل خودش اسکرول می‌کند */
-        tp2 = Math.min(tBelow, vh - mg - 140);
-        if (tp2 < mg) tp2 = mg;
-        mh = vh - mg - tp2;
+      if (d.phase === "listening") {
+        var V = dockV(), s = V ? V.getSettings() : null;
+        if (s && s.method === "DEVICE_SPEECH_RECOGNIZER") { if (V.stopDeviceSpeech) V.stopDeviceSpeech(); }
+        else if (V && V.stopMicRecording) V.stopMicRecording(true);
       }
-      pop.style.position = "fixed";
-      pop.style.left = Math.round(lf) + "px";
-      pop.style.top = Math.round(tp2) + "px";
-      pop.style.maxHeight = Math.max(140, Math.round(mh)) + "px";
-    } catch (e1) {}
-    try { pop.style.visibility = ""; } catch (e2) {}
+    } catch (e) {}
+    document.removeEventListener("keydown", d.esc);
+    if (d.el && d.el.isConnected) d.el.remove();
   }
 
-  /* شخصی‌سازی گزینه‌های دکمه شناور (حالت شخصی) */
-  function openFabCustomizer(cfg) {
-    closeAllSheets();
-    var ui = buildSheet("گزینه‌های دکمه شناور", false);
-    var hint = document.createElement("div");
-    hint.className = "zen-ui-menu-hint";
-    hint.textContent = "این گزینه‌ها در حالت «گزینه‌های من» نمایش داده می‌شوند. با فلش‌ها ترتیب را عوض کنید.";
-    ui.sheet.appendChild(hint);
+  function dockClear() {
+    while (dock.list.firstChild) dock.list.removeChild(dock.list.firstChild);
+    dock.status = null;
+    dock.statusText = null;
+  }
 
+  function dockDot(kind) {
+    var s = document.createElement("span");
+    s.className = "zen-dock-dot" + (kind ? " " + kind : "");
+    return s;
+  }
+
+  /* checked === undefined → ردیف عادی منو؛ true/false → ردیف چک‌دار حالت ویرایش */
+  function dockItem(label, onClick, kind, checked) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "zen-dock-item" + (kind === "next" ? " zen-row-next" : (kind === "prev" ? " zen-row-prev" : ""));
+    if (checked) b.classList.add("on");
+    b.appendChild(dockDot(kind));
+    var t = document.createElement("span");
+    t.className = "zen-dock-t";
+    t.textContent = label;
+    t.title = label;
+    b.appendChild(t);
+    if (checked === true || checked === false) {
+      var chk = document.createElement("span");
+      chk.className = "zen-dock-chk";
+      chk.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+      b.appendChild(chk);
+    }
+    b.addEventListener("click", onClick);
+    return b;
+  }
+
+  /* ---------- حالت منو: هوشمند + شخصی، بدون هیچ سرنویس ---------- */
+  function dockRunSmart(it) {
+    closeZenDock();
+    try { it.run(); } catch (e) {}
+  }
+  function dockRunCustom(label) {
+    closeZenDock();
+    try { if (window.zenQuickAction && window.zenQuickAction(label)) return; } catch (eQa) {}
+    runAction(label);
+  }
+  function renderDockMenu() {
+    if (!dock) return;
+    dock.mode = "menu";
+    dock.gear.classList.remove("on");
+    dockClear();
+    var sm = null;
+    try { sm = window.zenSmartItemsExt ? window.zenSmartItemsExt(detectSection()) : null; } catch (eExt) { sm = null; }
+    if (!sm || !sm.items || !sm.items.length) sm = smartItems();
+    sm.items.forEach(function (it) {
+      dock.list.appendChild(dockItem(it.label, function () { dockRunSmart(it); }, it.kind));
+    });
+    var cfg = getFabCfg();
+    cfg.items.forEach(function (label) {
+      dock.list.appendChild(dockItem(label, function () { dockRunCustom(label); }, "act"));
+    });
+  }
+
+  /* ---------- حالت ویرایش با همان چرخ‌دنده: افزودن/حذف در همان باکس ---------- */
+  function renderDockEdit() {
+    if (!dock) return;
+    dock.mode = "edit";
+    dock.gear.classList.add("on");
+    dockClear();
+    var cfg = getFabCfg();
     var catalog = buildCatalog();
-    /* گزینه‌های سریع ZenLink در کاتالوگ شخصی‌سازی هم */
     try {
       if (window.zenCatalogExtras) window.zenCatalogExtras().forEach(function (t) {
         if (catalog.indexOf(t) < 0) catalog.push(t);
       });
     } catch (eEx) {}
-    var list = cfg.items.slice();
-
-    function commit() {
-      cfg.items = list;
-      jset(K_FAB, cfg);
-    }
-
-    function row(label) {
-      var r = document.createElement("div");
-      r.className = "zen-cfg-row";
-      var chk = document.createElement("input");
-      chk.type = "checkbox";
-      chk.checked = list.indexOf(label) >= 0;
-      chk.addEventListener("change", function () {
-        if (chk.checked) list.push(label);
-        else list = list.filter(function (l) { return l !== label; });
-        commit();
-      });
-      var lab = document.createElement("span");
-      lab.className = "zen-cfg-label";
-      lab.textContent = label;
-      r.appendChild(chk);
-      r.appendChild(lab);
-      var act = document.createElement("span");
-      act.className = "zen-cfg-actions";
-      var up = document.createElement("button");
-      up.type = "button";
-      up.className = "zen-cfg-arrow";
-      up.appendChild(ICONS.up[0]());
-      up.querySelector("svg").setAttribute("width", "14");
-      up.querySelector("svg").setAttribute("height", "14");
-      up.addEventListener("click", function () {
-        var i = list.indexOf(label);
-        if (i > 0) { list.splice(i - 1, 0, list.splice(i, 1)[0]); commit(); }
-      });
-      var dn = document.createElement("button");
-      dn.type = "button";
-      dn.className = "zen-cfg-arrow";
-      dn.appendChild(ICONS.down[0]());
-      dn.querySelector("svg").setAttribute("width", "14");
-      dn.querySelector("svg").setAttribute("height", "14");
-      dn.addEventListener("click", function () {
-        var i = list.indexOf(label);
-        if (i >= 0 && i < list.length - 1) { list.splice(i + 1, 0, list.splice(i, 1)[0]); commit(); }
-      });
-      act.appendChild(up);
-      act.appendChild(dn);
-      r.appendChild(act);
-      return r;
-    }
-
     catalog.forEach(function (label) {
       var m2 = ACTION_MODULE[label];
       if (m2 && !moduleAllowed(m2)) return;
-      ui.listWrap.appendChild(row(label));
+      dock.list.appendChild(dockItem(label, function () {
+        var c = getFabCfg();
+        var i = c.items.indexOf(label);
+        if (i >= 0) c.items.splice(i, 1);
+        else c.items.push(label);
+        jset(K_FAB, c);
+        renderDockEdit();
+      }, "act", cfg.items.indexOf(label) >= 0));
     });
+  }
 
-    document.body.appendChild(ui.ov);
+  /* ---------- حالت نتیجه: اجرای فرمان متنی/صوتی در همان باکس ---------- */
+  function renderDockBusy() {
+    if (!dock) return;
+    dock.mode = "busy";
+    dock.gear.classList.remove("on");
+    dockClear();
+    var st = document.createElement("div");
+    st.className = "zen-dock-status";
+    var sp = document.createElement("span");
+    sp.className = "zen-dock-spin";
+    st.appendChild(sp);
+    var tx = document.createElement("span");
+    st.appendChild(tx);
+    dock.status = st;
+    dock.statusText = tx;
+    dock.list.appendChild(st);
+  }
+  function dockStatus(msg) {
+    if (!dock || !dock.status || !dock.status.isConnected) return;
+    dock.statusText.textContent = msg || "";
+    dock.status.style.display = msg ? "flex" : "none";
+    if (msg) dock.list.scrollTop = dock.list.scrollHeight;
+  }
+  function dockBubble(text, cls) {
+    if (!dock) return null;
+    dockStatus("");
+    var b = document.createElement("div");
+    b.className = "zen-dock-bubble" + (cls ? " " + cls : "");
+    b.textContent = text;
+    dock.list.appendChild(b);
+    dock.list.scrollTop = dock.list.scrollHeight;
+    return b;
+  }
+
+  function dockSetBusy(on) {
+    if (!dock) return;
+    if (dock.send) dock.send.disabled = !!on;
+    if (dock.mic) dock.mic.disabled = !!on;
+  }
+
+  function dockHandleRes(res) {
+    if (!dock) return;
+    dock.phase = "idle";
+    dockSetBusy(false);
+    dockStatus("");
+    if (!res) { dockBubble("پاسخی دریافت نشد", "err"); return; }
+    if (!res.ok) { dockBubble(res.message || "دستور اجرا نشد", "err"); return; }
+    var t = String(res.text || "").trim();
+    if (t) dockBubble(t);
+    else dockBubble("انجام شد", "ok");
+  }
+  function dockHandleErr(e) {
+    if (!dock) return;
+    dock.phase = "idle";
+    dockSetBusy(false);
+    dockStatus("");
+    dockBubble((e && e.message) ? e.message : String(e), "err");
+  }
+
+  function dockRunText(text) {
+    if (!dock) return;
+    var V = dockV();
+    if (!(V && typeof V.runCommand === "function")) {
+      showToast("ماژول فرمان بارگیری نشده — صفحه را بروزرسانی کنید");
+      return;
+    }
+    dock.phase = "processing";
+    if (dock.mic) dock.mic.classList.remove("rec");
+    dockSetBusy(true);
+    renderDockBusy();
+    dockStatus("در حال اجرا…");
+    V.runCommand({ text: text }).then(dockHandleRes, dockHandleErr);
+  }
+
+  function dockRunAudio(rec) {
+    if (!dock) return;
+    var V = dockV();
+    if (!(V && V.PURE && typeof V.PURE.pcm16ToWavBase64 === "function")) {
+      dockBubble("پل صدا در دسترس نیست", "err");
+      return;
+    }
+    dock.phase = "processing";
+    if (dock.mic) dock.mic.classList.remove("rec");
+    dockSetBusy(true);
+    renderDockBusy();
+    dockStatus("در حال اجرا…");
+    var wav = V.PURE.pcm16ToWavBase64(rec.pcmBase64, 16000, 1);
+    V.runCommand({ audioBase64: wav }).then(dockHandleRes, dockHandleErr);
+  }
+
+  function dockMicClick() {
+    if (!dock || dock.phase === "processing") return;
+    var V = dockV();
+    if (!(V && V.getSettings)) {
+      showToast("ماژول فرمان بارگیری نشده — صفحه را بروزرسانی کنید");
+      return;
+    }
+    if (dock.phase === "listening") {
+      var s0 = V.getSettings();
+      if (s0.method === "DEVICE_SPEECH_RECOGNIZER") V.stopDeviceSpeech();
+      else V.stopMicRecording(false);
+      return;
+    }
+    dock.phase = "listening";
+    dockSetBusy(false);
+    if (dock.mic) dock.mic.classList.add("rec");
+    renderDockBusy();
+    dockStatus("در حال شنیدن…");
+    var s = V.getSettings();
+    if (s.method === "DEVICE_SPEECH_RECOGNIZER") {
+      V.startDeviceSpeech().then(function (r) {
+        if (!dock) return;
+        if (!r || !r.ok) {
+          dock.phase = "idle";
+          if (dock.mic) dock.mic.classList.remove("rec");
+          dockBubble((r && r.message) || "شروع تشخیص گفتار ناموفق بود", "err");
+        }
+      });
+    } else {
+      V.recordCommandAudio().then(function (rec) {
+        if (!dock) return;
+        if (rec && rec.ok) { dockRunAudio(rec); return; }
+        if (dock.phase === "listening") {
+          dock.phase = "idle";
+          if (dock.mic) dock.mic.classList.remove("rec");
+          dockBubble((rec && rec.message) || "ضبط ناموفق", "err");
+        }
+      });
+      var sec = Number(s.maxSeconds) || (V.MAX_RECORD_SECONDS || 35);
+      dock.timer = setTimeout(function () {
+        if (dock && dock.phase === "listening") V.stopMicRecording(false);
+      }, sec * 1000);
+    }
+  }
+
+  /* ---------- پیش‌نویس و ثبت نهایی — همان زنجیرهٔ V.Pending ---------- */
+  function dockPending(draft) {
+    if (!dock || !draft) return;
+    dockStatus("");
+    var c = document.createElement("div");
+    c.className = "zen-dock-card";
+    var t = document.createElement("div");
+    t.className = "zen-dock-card-t";
+    t.textContent = draft.title || "پیش‌نویس";
+    c.appendChild(t);
+    (draft.lines || []).forEach(function (l) {
+      var kv = document.createElement("div");
+      kv.className = "zen-dock-kv";
+      var k = document.createElement("span");
+      k.className = "k";
+      k.textContent = l.label || "";
+      var v = document.createElement("span");
+      v.className = "v";
+      v.textContent = (l.value === null || l.value === undefined) ? "" : String(l.value);
+      kv.appendChild(k);
+      kv.appendChild(v);
+      c.appendChild(kv);
+    });
+    var btns = document.createElement("div");
+    btns.className = "zen-dock-btns";
+    var ok = document.createElement("button");
+    ok.type = "button";
+    ok.className = "p";
+    ok.textContent = "ثبت";
+    var no = document.createElement("button");
+    no.type = "button";
+    no.className = "g";
+    no.textContent = "لغو";
+    ok.addEventListener("click", function () {
+      ok.disabled = true;
+      no.disabled = true;
+      var V = dockV();
+      if (!(V && V.Pending && V.Pending.confirm)) return;
+      V.Pending.confirm(draft.id).then(function (res) {
+        if (dock && (!res || !res.ok)) {
+          ok.disabled = false;
+          no.disabled = false;
+          dockBubble((res && res.message) || "ثبت ناموفق", "err");
+        }
+      });
+    });
+    no.addEventListener("click", function () {
+      ok.disabled = true;
+      no.disabled = true;
+      var V = dockV();
+      if (V && V.Pending && V.Pending.cancel) V.Pending.cancel(draft.id);
+      c.style.opacity = ".5";
+    });
+    btns.appendChild(ok);
+    btns.appendChild(no);
+    c.appendChild(btns);
+    dock.list.appendChild(c);
+    dock.list.scrollTop = dock.list.scrollHeight;
+  }
+
+  function dockPrice(n) {
+    try { return (Number(n) || 0).toLocaleString("fa-IR"); } catch (e) { return String(n); }
+  }
+  function dockCommitted(res) {
+    if (!dock || !res) return;
+    dockStatus("");
+    var rows = [];
+    if (res.action === "invoice") {
+      rows.push(["فاکتور", res.kindLabel || ""]);
+      rows.push(["شماره", res.invoiceNumber ? String(res.invoiceNumber) : "—"]);
+      rows.push(["طرف‌حساب", res.person || ""]);
+      rows.push(["جمع کل", dockPrice(res.total) + " تومان"]);
+      rows.push(["تاریخ", res.date || ""]);
+    } else if (res.action === "store") {
+      rows.push(["سند", res.kindLabel || ""]);
+      rows.push(["کالا", res.product || ""]);
+      rows.push(["مقدار", String(res.count)]);
+      rows.push(["تاریخ", res.date || ""]);
+    } else if (res.action === "price") {
+      rows.push(["کالا", res.product || ""]);
+      rows.push(["قیمت " + (res.priceType || ""), dockPrice(res.oldPrice) + " ← " + dockPrice(res.newPrice)]);
+    } else {
+      rows.push(["وضعیت", res.summary || "ثبت شد"]);
+    }
+    var c = document.createElement("div");
+    c.className = "zen-dock-card ok";
+    var t = document.createElement("div");
+    t.className = "zen-dock-card-t";
+    t.textContent = "ثبت شد";
+    c.appendChild(t);
+    rows.forEach(function (r) {
+      var kv = document.createElement("div");
+      kv.className = "zen-dock-kv";
+      var k = document.createElement("span");
+      k.className = "k";
+      k.textContent = r[0];
+      var v = document.createElement("span");
+      v.className = "v";
+      v.textContent = r[1];
+      kv.appendChild(k);
+      kv.appendChild(v);
+      c.appendChild(kv);
+    });
+    var openLabel = null;
+    if (res.action === "invoice") openLabel = (res.kind === "BUY" || res.kind === "BUY_BACK") ? "فاکتورهای خرید" : "فاکتورهای فروش";
+    if (res.action === "store") openLabel = (res.kind === "ENTER" || res.kind === "ENTER_BACK") ? "ورود کالا" : "خروج کالا";
+    if (res.action === "price") openLabel = "کالاها";
+    if (openLabel && typeof window.zenRun === "function") {
+      var btns = document.createElement("div");
+      btns.className = "zen-dock-btns";
+      var ob = document.createElement("button");
+      ob.type = "button";
+      ob.className = "g";
+      ob.textContent = openLabel;
+      ob.addEventListener("click", function () {
+        closeZenDock();
+        try { window.zenRun(openLabel); } catch (e) {}
+      });
+      btns.appendChild(ob);
+      c.appendChild(btns);
+    }
+    dock.list.appendChild(c);
+    dock.list.scrollTop = dock.list.scrollHeight;
+  }
+
+  /* ---------- جای‌گذاری دقیق کنار دکمهٔ شناور ---------- */
+  function positionZenDock() {
+    if (!dock || !dock.el || !dock.el.isConnected) return;
+    var fr = (fab && fab.isConnected)
+      ? fab.getBoundingClientRect()
+      : { left: fabPos.x - FAB_SIZE / 2, top: fabPos.y - FAB_SIZE / 2, right: fabPos.x + FAB_SIZE / 2, bottom: fabPos.y + FAB_SIZE / 2, width: FAB_SIZE, height: FAB_SIZE };
+    var mg = 8, gp = 10;
+    var vw = window.innerWidth, vh = window.innerHeight;
+    var panel = dock.panel, bar = dock.bar;
+    var pw = panel.offsetWidth, ph = panel.offsetHeight;
+    var bw = bar.offsetWidth, bh = bar.offsetHeight;
+    /* پنل عمودی — همیشه بالای دکمهٔ شناور */
+    var pTop = fr.top - gp - ph;
+    if (pTop < mg) pTop = Math.min(fr.bottom + gp, Math.max(mg, vh - ph - mg));
+    if (pTop < mg) pTop = mg;
+    var pLeft = fr.left + fr.width / 2 - pw / 2;
+    pLeft = Math.min(Math.max(pLeft, mg), Math.max(mg, vw - pw - mg));
+    panel.style.left = Math.round(pLeft) + "px";
+    panel.style.top = Math.round(pTop) + "px";
+    /* نوار فرمان — عرضی، در امتدادِ دکمهٔ شناور، سمت فضای خالی‌تر */
+    var bTop = fr.top + fr.height / 2 - bh / 2;
+    bTop = Math.min(Math.max(bTop, mg), Math.max(mg, vh - bh - mg));
+    var bLeft;
+    var fabCx = fr.left + fr.width / 2;
+    if (fabCx >= vw / 2) {
+      bLeft = fr.left - gp - bw;
+      if (bLeft < mg) bLeft = fr.right + gp;
+    } else {
+      bLeft = fr.right + gp;
+      if (bLeft + bw > vw - mg) bLeft = fr.left - gp - bw;
+    }
+    bLeft = Math.min(Math.max(bLeft, mg), Math.max(mg, vw - bw - mg));
+    bar.style.left = Math.round(bLeft) + "px";
+    bar.style.top = Math.round(bTop) + "px";
+  }
+
+  function openZenDock() {
+    if (!document.body) return;
+    var V = dockV();
+
+    var bk = document.createElement("div");
+    bk.className = "zen-dock-bk";
+    bk.__zenClose = closeZenDock; /* زنجیرهٔ Back اندروید */
+
+    var panel = document.createElement("div");
+    panel.className = "zen-dock-panel";
+    panel.addEventListener("click", function (e) { e.stopPropagation(); });
+    var list = document.createElement("div");
+    list.className = "zen-dock-list";
+    panel.appendChild(list);
+    var colbar = document.createElement("div");
+    colbar.className = "zen-dock-colbar";
+    var gear = document.createElement("button");
+    gear.type = "button";
+    gear.className = "zen-dock-gear";
+    gear.setAttribute("aria-label", "شخصی‌سازی گزینه‌ها");
+    gear.appendChild(ICONS.gear[0]());
+    gear.addEventListener("click", function () {
+      if (!dock) return;
+      if (dock.mode === "edit") renderDockMenu();
+      else renderDockEdit();
+    });
+    colbar.appendChild(gear);
+    panel.appendChild(colbar);
+
+    var bar = document.createElement("div");
+    bar.className = "zen-dock-bar";
+    bar.addEventListener("click", function (e) { e.stopPropagation(); });
+    var input = document.createElement("input");
+    input.type = "text";
+    input.className = "zen-dock-input";
+    input.placeholder = "دستور…";
+    input.setAttribute("aria-label", "دستور متنی");
+    input.setAttribute("enterkeyhint", "send");
+    var send = document.createElement("button");
+    send.type = "button";
+    send.className = "zen-dock-btn send";
+    send.setAttribute("aria-label", "ارسال");
+    send.appendChild(DOCK_ICONS.send());
+    var mic = document.createElement("button");
+    mic.type = "button";
+    mic.className = "zen-dock-btn";
+    mic.setAttribute("aria-label", "دستور صوتی");
+    mic.appendChild(DOCK_ICONS.mic());
+    bar.appendChild(input);
+    bar.appendChild(send);
+    bar.appendChild(mic);
+
+    bk.appendChild(panel);
+    bk.appendChild(bar);
+    bk.addEventListener("click", function () { closeZenDock(); });
+    document.body.appendChild(bk);
+
+    dock = {
+      el: bk, panel: panel, list: list, bar: bar,
+      input: input, send: send, mic: mic, gear: gear,
+      mode: "menu", phase: "idle", timer: null,
+      unsub: [], status: null, statusText: null, esc: null
+    };
+
+    send.addEventListener("click", function () {
+      if (!dock || send.disabled) return;
+      var t = String(input.value || "").trim();
+      if (!t) return;
+      input.value = "";
+      dockRunText(t);
+    });
+    input.addEventListener("keydown", function (e) {
+      if (e && e.key === "Enter") {
+        e.preventDefault();
+        if (send && !send.disabled) send.click();
+      }
+    });
+    mic.addEventListener("click", dockMicClick);
+
+    var esc = function (e) { if (e && e.key === "Escape" && dock) closeZenDock(); };
+    dock.esc = esc;
+    document.addEventListener("keydown", esc);
+
+    var onResize = function () { if (dock) positionZenDock(); };
+    window.addEventListener("resize", onResize);
+    dock.unsub.push(function () { window.removeEventListener("resize", onResize); });
+
+    /* شنونده‌های پل صوت + رخدادهای مدل — تا لحظهٔ بستن داک */
+    if (V && typeof V.addBridgeHandler === "function") {
+      dock.unsub.push(V.addBridgeHandler(function (ev) {
+        if (!dock || !ev) return;
+        if (ev.type === "speechPartial") {
+          input.value = ev.text || "";
+        } else if (ev.type === "speechFinal") {
+          input.value = "";
+          var t = String(ev.text || "").trim();
+          if (t) dockRunText(t);
+        } else if (ev.type === "speechError") {
+          dock.phase = "idle";
+          mic.classList.remove("rec");
+          dockBubble(ev.message || "خطا در تشخیص گفتار", "err");
+        } else if (ev.type === "micError") {
+          if (dock.phase === "listening") {
+            dock.phase = "idle";
+            mic.classList.remove("rec");
+            dockBubble(ev.message || "خطا در ضبط صدا", "err");
+          }
+        }
+      }));
+    }
+    if (V && typeof V.subscribe === "function") {
+      dock.unsub.push(V.subscribe(function (ev) {
+        if (!dock || !ev) return;
+        if (ev.type === "pending") dockPending(ev.draft);
+        else if (ev.type === "committed") { if (ev.result && ev.result.ok) dockCommitted(ev.result); }
+        else if (ev.type === "toolCall") dockStatus("اجرای " + (ev.name || "") + "…");
+        else if (ev.type === "toolResult") {
+          if (ev.result && ev.result.preview) dockStatus("پیش‌نویس آماده — منتظر تایید");
+          else if (ev.result && ev.result.ok) dockStatus("انجام شد");
+        }
+      }));
+    }
+
+    renderDockMenu();
+    positionZenDock();
+  }
+
+  function toggleZenDock() {
+    if (zenDockOpen()) { closeZenDock(); return; }
+    closeAllSheets();
+    closePops();
+    openZenDock();
   }
 
   /* ============================================================

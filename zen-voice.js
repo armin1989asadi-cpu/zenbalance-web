@@ -679,6 +679,7 @@
 
   V.MAX_TOOL_HOPS = MAX_TOOL_HOPS;
   V.MAX_RECORD_SECONDS = MAX_RECORD_SECONDS;
+  V.PURE = PURE; /* دسترسی عمومی به ابزارهای خالص (تبدیل WAV و…) برای ماژول‌های دیگر مثل داک شناور */
   V.MIN_VALID_SECONDS = MIN_VALID_SECONDS;
 
   /* ============================================================

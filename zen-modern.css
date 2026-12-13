@@ -490,7 +490,7 @@ body.zen-fab-dragging, body.zen-fab-dragging *{cursor:grabbing !important}
    با مقدار مستقیم روی خود المان‌های zen، قفل بی‌اثر می‌شود) */
 #zen-fab,
 .zen-ui-sheet-overlay,
-.zen-fab-pop-ov,
+.zen-dock-bk,
 .zen-scan-overlay,
 .zen-ai-ov,
 .zen-scan-toast{
@@ -532,41 +532,85 @@ html.zen-modern .zen-app-badge-img{
 .zen-tab-x:hover{opacity:1;background:rgba(0,0,0,.1)}
 .zen-tab-x:active{opacity:.75}
 
-/* ---------- پاپ‌آپ مینیمال دکمه شناور ---------- */
-.zen-fab-pop-ov{
-  background:rgba(10,14,26,.26);
-  -webkit-backdrop-filter:none;
-  backdrop-filter:none;
+/* ---------- داک شناور مینیمال: نوار فرمان افقی + پنل عمودی با ارتفاع ثابت ---------- */
+.zen-dock-bk{
+  position:fixed;
+  inset:0;
+  z-index:209900;
+  background:transparent;
 }
-@media (min-width:640px){
-  .zen-fab-pop-ov{align-items:flex-end}
-}
-.zen-fab-pop{
-  width:auto;
-  min-width:230px;
-  max-width:320px;
-  max-height:calc(100vh - 56px);
-  overflow:auto;
+.zen-dock-panel{
+  position:fixed;
+  z-index:209950;
+  display:flex;
+  flex-direction:column;
+  width:min(248px, 62vw);
+  height:min(320px, 46vh); /* ارتفاع ثابت — با تعداد گزینه‌ها تغییر نمی‌کند */
   border-radius:16px;
   background:var(--card,#fff);
   color:var(--card-foreground,#111);
   border:1px solid var(--border,#e2e5ea);
   box-shadow:0 14px 44px rgba(10,14,26,.28);
-  padding:10px;
+  overflow:hidden;
   direction:rtl;
   font-family:inherit;
-  animation:zen-ui-rise .2s cubic-bezier(.2,.9,.3,1);
+  animation:zen-ui-rise .18s cubic-bezier(.2,.9,.3,1);
 }
-.zen-fab-pop-head{
+.zen-dock-list{
+  flex:1 1 auto;
+  min-height:0;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  display:flex;
+  flex-direction:column;
+  padding:6px;
+}
+.zen-dock-item{
   display:flex;
   align-items:center;
-  gap:6px;
-  margin-bottom:4px;
+  gap:8px;
+  width:100%;
+  border:0;
+  background:transparent;
+  font:inherit;
+  font-size:12.5px;
+  padding:8px 9px;
+  border-radius:9px;
+  cursor:pointer;
+  color:inherit;
+  text-align:start;
+  flex:0 0 auto;
 }
-.zen-fab-pop-tabs{flex:1;margin:0;background:#eef1f6;border-radius:10px;padding:3px}
-.zen-fab-pop-tabs .zen-ui-mode-tab{font-size:12px;padding:5px 8px;border-radius:8px}
-.zen-fab-pop-tools{display:flex;gap:2px}
-.zen-fab-pop-tool{
+.zen-dock-item:hover{background:#f1f4f8}
+.zen-dock-item:active{background:#eaf0f9}
+.zen-dock-dot{width:6px;height:6px;border-radius:50%;background:#94a3b8;flex:0 0 auto}
+.zen-dock-dot.next{background:#2563eb}
+.zen-dock-dot.prev{background:#cbd5e1}
+.zen-dock-t{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zen-dock-item.zen-row-next .zen-dock-t{font-weight:700}
+.zen-dock-chk{
+  width:16px;height:16px;
+  border-radius:5px;
+  border:1.5px solid #cbd5e1;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  flex:0 0 auto;
+  color:#fff;
+}
+.zen-dock-chk svg{width:11px;height:11px;opacity:0}
+.zen-dock-item.on .zen-dock-chk{background:#2563eb;border-color:#2563eb}
+.zen-dock-item.on .zen-dock-chk svg{opacity:1}
+.zen-dock-colbar{
+  flex:0 0 auto;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  padding:5px;
+  border-top:1px solid var(--border,#e2e5ea);
+  background:#fafbfc;
+}
+.zen-dock-gear{
   width:30px;height:30px;
   border-radius:9px;
   border:0;
@@ -578,19 +622,118 @@ html.zen-modern .zen-app-badge-img{
   cursor:pointer;
   transition:background .12s ease, color .12s ease;
 }
-.zen-fab-pop-tool:hover{background:#f1f4f8;color:#2563eb}
-.zen-fab-pop-tool:active{background:#eaf0f9}
-.zen-fab-pop-tool svg{width:16px;height:16px}
-.zen-fab-pop-list{display:flex;flex-direction:column}
-.zen-fab-pop-cap{
-  font-size:10.5px;
-  line-height:1.7;
-  color:#8894a5;
-  padding:3px 6px 5px;
+.zen-dock-gear:hover{background:#f1f4f8;color:#2563eb}
+.zen-dock-gear.on{background:#eaf0f9;color:#2563eb}
+.zen-dock-gear svg{width:15px;height:15px}
+.zen-dock-bar{
+  position:fixed;
+  z-index:209950;
+  display:flex;
+  align-items:center;
+  gap:6px;
+  width:min(330px, 62vw);
+  padding:6px;
+  border-radius:19px;
+  background:var(--card,#fff);
+  color:var(--card-foreground,#111);
+  border:1px solid var(--border,#e2e5ea);
+  box-shadow:0 14px 44px rgba(10,14,26,.28);
+  direction:rtl;
+  font-family:inherit;
+  animation:zen-ui-rise .18s cubic-bezier(.2,.9,.3,1);
 }
-.zen-fab-pop-list .zen-ui-menu-item{padding:9px 10px;font-size:13px;border-radius:9px}
+.zen-dock-input{
+  flex:1 1 auto;
+  min-width:0;
+  border:0;
+  outline:none;
+  background:transparent;
+  font:inherit;
+  font-size:13.5px;
+  padding:6px 8px;
+  color:inherit;
+}
+.zen-dock-btn{
+  width:34px;height:34px;
+  border-radius:50%;
+  border:0;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  cursor:pointer;
+  background:#eef1f6;
+  color:#3d4a5c;
+  flex:0 0 auto;
+  transition:background .12s ease;
+}
+.zen-dock-btn svg{width:16px;height:16px}
+.zen-dock-btn.send{background:#2563eb;color:#fff}
+.zen-dock-btn.rec{background:#ef4444;color:#fff;animation:zen-dock-pulse 1.2s ease-out infinite}
+.zen-dock-btn[disabled]{opacity:.45;cursor:default}
+@keyframes zen-dock-pulse{
+  0%,100%{box-shadow:0 0 0 0 rgba(239,68,68,.4)}
+  50%{box-shadow:0 0 0 7px rgba(239,68,68,0)}
+}
+.zen-dock-status{
+  display:flex;
+  align-items:center;
+  gap:7px;
+  font-size:11.5px;
+  color:#64748b;
+  padding:6px 8px;
+}
+.zen-dock-spin{
+  width:13px;height:13px;
+  border-radius:50%;
+  border:2px solid #cbd5e1;
+  border-top-color:#2563eb;
+  animation:zen-dock-rot .8s linear infinite;
+  flex:0 0 auto;
+}
+@keyframes zen-dock-rot{to{transform:rotate(360deg)}}
+.zen-dock-bubble{
+  font-size:12.5px;
+  line-height:1.9;
+  white-space:pre-wrap;
+  background:#f5f7fa;
+  border-radius:10px;
+  padding:8px 10px;
+  margin:2px 0;
+  color:#1f2937;
+  word-break:break-word;
+  flex:0 0 auto;
+}
+.zen-dock-bubble.err{background:#fef2f2;color:#b91c1c}
+.zen-dock-bubble.ok{background:#ecfdf5;color:#047857}
+.zen-dock-card{
+  border:1px solid var(--border,#e2e5ea);
+  border-radius:12px;
+  padding:8px 10px;
+  margin:2px 0;
+  background:#fff;
+  flex:0 0 auto;
+}
+.zen-dock-card.ok{border-color:#a7f3d0;background:#f0fdf9}
+.zen-dock-card-t{font-size:12px;font-weight:700;margin-bottom:4px;color:#111}
+.zen-dock-kv{display:flex;justify-content:space-between;gap:10px;font-size:11.5px;line-height:1.9}
+.zen-dock-kv .k{color:#6b7686;flex:0 0 auto}
+.zen-dock-kv .v{font-weight:600;text-align:left;word-break:break-word}
+.zen-dock-btns{display:flex;gap:6px;margin-top:6px}
+.zen-dock-btns button{
+  flex:1 1 auto;
+  border:0;
+  border-radius:9px;
+  padding:7px 6px;
+  font-size:12px;
+  font-family:inherit;
+  cursor:pointer;
+}
+.zen-dock-btns .p{background:#2563eb;color:#fff}
+.zen-dock-btns .g{background:#eef1f6;color:#3d4a5c}
+.zen-dock-btns button[disabled]{opacity:.5}
 @media (prefers-reduced-motion:reduce){
-  .zen-fab-pop{animation:none}
+  .zen-dock-panel,.zen-dock-bar{animation:none}
+  .zen-dock-btn.rec{animation:none}
 }
 
 /* ---------- برگه منو / اقدام سریع ---------- */
