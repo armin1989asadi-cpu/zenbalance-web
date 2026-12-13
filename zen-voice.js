@@ -71,8 +71,8 @@
   var SCOPE_RULES = {
     ALL: null, /* همه */
     READ_ONLY: ["search_inventory_and_parties", "get_stock_and_price_report", "get_financial_report", "get_today_jalali_info"],
-    INVOICES_ONLY: ["search_inventory_and_parties", "get_stock_and_price_report", "get_financial_report", "get_today_jalali_info", "create_invoice_draft_or_commit"],
-    STORE_PRICE_ONLY: ["search_inventory_and_parties", "get_stock_and_price_report", "get_today_jalali_info", "update_product_price", "create_stock_movement"]
+    INVOICES_ONLY: ["search_inventory_and_parties", "get_stock_and_price_report", "get_financial_report", "get_today_jalali_info", "create_invoice_draft_or_commit", "create_product", "create_person"],
+    STORE_PRICE_ONLY: ["search_inventory_and_parties", "get_stock_and_price_report", "get_today_jalali_info", "update_product_price", "create_stock_movement", "create_product"]
   };
   PURE.SCOPE_RULES = SCOPE_RULES;
 
@@ -150,6 +150,20 @@
     return String(s == null ? "" : s)
       .replace(/[۰-۹]/g, function (d) { return String(FA_DIGITS.indexOf(d)); })
       .replace(/[٠-٩]/g, function (d) { return String(AR_DIGITS.indexOf(d)); });
+  };
+
+  /* نرمال‌سازی عبارت جستجو — بی‌توجهی به حروف بزرگ/کوچک لاتین،
+     ی/ك عربی در برابر فارسی، همزه، نیم‌فاصله و فاصله‌های اضافه */
+  PURE.normSearch = function (s) {
+    return String(s == null ? "" : s)
+      .toLowerCase()
+      .replace(/[\u200c\u200e\u200f\uFEFF]/g, "")
+      .replace(/ي/g, "ی")
+      .replace(/ك/g, "ک")
+      .replace(/ة/g, "ه")
+      .replace(/[أإ]/g, "ا")
+      .replace(/\s+/g, " ")
+      .trim();
   };
 
   var UNIT_WORDS = {
@@ -547,6 +561,41 @@
       name: "get_today_jalali_info",
       description: "دریافت تاریخ و ساعت دقیق شمسی دستگاه — برای تاریخ‌گذاری هر سند همیشه از این ابزار استفاده کن و هرگز تاریخ را حدس نزن.",
       parameters: { type: "OBJECT", properties: {}, required: [] }
+    },
+    {
+      name: "create_product",
+      description: "ثبت کالا یا خدمت جدید وقتی در جستجو پیدا نشد. هرگز به کاربر نگو «امکان ثبت کالای جدید نیست» — همین ابزار کار را انجام می‌دهد. نام الزامی است؛ قیمت‌ها به تومان. قبل از فراخوانی نام دقیق و قیمت‌ها را از کاربر تایید کن.",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          name: { type: "STRING", description: "نام دقیق کالا یا خدمت" },
+          kind: { type: "STRING", description: "کالا یا خدمت", enum: ["product", "service"] },
+          sellPrice: { type: "NUMBER", description: "قیمت فروش به تومان" },
+          buyPrice: { type: "NUMBER", description: "قیمت خرید به تومان (فقط برای کالا)" },
+          unitName: { type: "STRING", description: "نام واحد شمارش مثل عدد، کیلوگرم، بسته — پیش‌فرض عدد" },
+          serial: { type: "STRING", description: "کد کالا (اختیاری)" },
+          barcode: { type: "STRING", description: "بارکد (اختیاری)" },
+          minAmount: { type: "NUMBER", description: "حد هشدار کمبود موجودی (اختیاری)" },
+          desc: { type: "STRING", description: "توضیح (اختیاری)" }
+        },
+        required: ["name"]
+      }
+    },
+    {
+      name: "create_person",
+      description: "ثبت مشتری یا تامین‌کنندهٔ جدید وقتی در جستجو پیدا نشد — مثلاً «مشتری عادی» برای فروش نقدی یا شخصی که هنوز در برنامه ثبت نشده. نام الزامی است.",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          name: { type: "STRING", description: "نام شخص یا شرکت" },
+          type: { type: "STRING", description: "نوع شخص", enum: ["حقیقی", "حقوقی"] },
+          code: { type: "STRING", description: "کد طرف‌حساب (اختیاری)" },
+          mobile: { type: "STRING", description: "شمارهٔ موبایل (اختیاری)" },
+          tel: { type: "STRING", description: "شمارهٔ تلفن (اختیاری)" },
+          desc: { type: "STRING", description: "توضیح (اختیاری)" }
+        },
+        required: ["name"]
+      }
     }
   ];
 
@@ -561,6 +610,8 @@
       "تو دستیار صوتی برنامهٔ حسابداری و انبارداری Zenbalance هستی و به دستورهای گفتاری فارسی کاربر عمل می‌کنی.",
       "قواعد حیاتی:",
       "۱) پیش از ثبت فاکتور، ورود/خروج کالا یا تغییر قیمت، ابتدا با search_inventory_and_parties وجود کالا و طرف‌حساب را بررسی کن و فقط از id دقیق برگشتی استفاده کن. اگر کالا/شخص پیدا نشد یا چند مورد مشابه بود، هیچ چیزی حدسی ثبت نکن؛ گزینه‌ها را بگو و از کاربر انتخاب بخواه.",
+      "۱-ب) ثبت کالای جدید، خدمت و مشتری/تامین‌کنندهٔ جدید کاملاً پشتیبانی می‌شود: اگر جستجو نتیجه نداد و کاربر خواست چیز جدیدی ثبت شود، با create_product یا create_person انجامش بده و هرگز نگو «امکانش نیست» یا «باید در خود برنامه ثبت کنید». این ثبت‌ها هم پیش‌نویس و تایید کاربر دارند.",
+      "۱-ج) جستجو با شناسهٔ (id) هم جواب می‌دهد: اگر در پاسخ قبلی ابزار id داد یا کاربر شناسه را گفت، همان را عیناً با search_inventory_and_parties جستجو کن. اگر خالی برگشت، پیش از اعلام «یافت نشد» حداقل یک بار دیگر با واژهٔ کوتاه‌تر (فقط یک کلمهٔ مهم نام) یا شکل دیگر نام جستجو کن. اگر کالا با id پیدا شد، همان id را در فاکتور/سند استفاده کن.",
       "۲) برای تاریخ‌گذاری هر سند فقط از get_today_jalali_info استفاده کن و هرگز تاریخ را حدس نزن.",
       "۳) اعداد را دقیق نگه دار؛ اگر کاربر عدد را با واژه گفت («دویست هزار»)، ابزارها آن را نرمال می‌کنند — مقدار نهایی را در پاسخت عیناً اعلام کن.",
       "۴) پاسخ نهایی را فارسی، کوتاه و شفاف بده؛ برای عملیات ثبت‌شده، نوع سند، طرف‌حساب، ردیف‌ها و جمع کل را ذکر کن.",
@@ -793,7 +844,11 @@
 
   var EXEC = {
 
-    /* ---------- جستجوی کالا/خدمت/طرف‌حساب ---------- */
+    /* ---------- جستجوی کالا/خدمت/طرف‌حساب ----------
+       سه لایه: ۱) شناسهٔ مستقیم (id)  ۲) جستجوی سروری با q
+       ۳) جستجوی نرم سمت کاربر — بی‌توجهی به حروف بزرگ/کوچک، ی/ك عربی،
+       نیم‌فاصله و فاصله‌ها (گزارش انبار خود برنامه String.includes حساس
+       به حروف دارد و id را هم چک نمی‌کند — اینجا جبران می‌شود) */
     search_inventory_and_parties: function (args) {
       args = args || {};
       var q = String(args.query == null ? "" : args.query).trim();
@@ -801,16 +856,46 @@
       var kind = String(args.kind || "all").toLowerCase();
       if (["product", "service", "person", "all"].indexOf(kind) < 0) kind = "all";
       var qAlt = PURE.toLatinDigits(q);
+      var qN = PURE.normSearch(q);
+      var isId = /^[a-z0-9]{16,}$/i.test(q.replace(/[\s\-_.]/g, ""));
       var out = { ok: true, query: q, products: [], services: [], persons: [], note: "" };
+
+      function softMatch(row, fields) {
+        var nq = qN.replace(/ /g, "");
+        if (!nq) return false;
+        for (var i = 0; i < fields.length; i++) {
+          var v = PURE.normSearch(row[fields[i]] == null ? "" : row[fields[i]]).replace(/ /g, "");
+          if (v && v.indexOf(nq) >= 0) return true;
+        }
+        return false;
+      }
 
       function productsOnce(query2) {
         if (kind !== "product" && kind !== "all") return Promise.resolve();
         return fetchProducts(query2).then(function (r) {
-          out.products = (r.rows || []).slice(0, SEARCH_LIMIT).map(function (row) { return row; });
-          if (r.error) out.note = r.error;
+          if ((r.rows || []).length) {
+            out.products = r.rows.slice(0, SEARCH_LIMIT);
+            if (query2 !== q) out.note = "با واریانت «" + query2 + "» یافت شد";
+          }
+          if (r.error && !out.note) out.note = r.error;
           return null;
         });
       }
+
+      function productsSoft() {
+        if ((kind !== "product" && kind !== "all") || out.products.length) return Promise.resolve();
+        return fetchProducts("").then(function (r) {
+          var hits = (r.rows || []).filter(function (row) {
+            return softMatch(row, ["name", "serial", "code", "barcode"]);
+          }).slice(0, SEARCH_LIMIT);
+          if (hits.length) {
+            out.products = hits;
+            out.note = "با جستجوی نرم (بی‌توجهی به حروف بزرگ/کوچک و فاصله) یافت شد";
+          }
+          return null;
+        });
+      }
+
       function servicesOnce() {
         if (kind !== "service" && kind !== "all") return Promise.resolve();
         return apiFetch("GET", "/api/crud/service?q=" + encodeURIComponent(q)).then(function (r) {
@@ -821,32 +906,88 @@
           return null;
         });
       }
-      function personsOnce() {
+
+      function personsOnce(query2) {
         if (kind !== "person" && kind !== "all") return Promise.resolve();
-        return apiFetch("GET", "/api/crud/person?q=" + encodeURIComponent(q)).then(function (r) {
+        return apiFetch("GET", "/api/crud/person?q=" + encodeURIComponent(query2)).then(function (r) {
           var rows = (r.ok && isArr(r.json.rows)) ? r.json.rows : [];
-          out.persons = rows.slice(0, SEARCH_LIMIT).map(function (row) {
-            return { id: row.id, name: row.name, code: row.code || "", type: row.type || "", mobile: row.mobile || row.tel || "" };
-          });
+          if (rows.length) {
+            out.persons = rows.slice(0, SEARCH_LIMIT).map(function (row) {
+              return { id: row.id, name: row.name, code: row.code || "", type: row.type || "", mobile: row.mobile || row.tel || "" };
+            });
+            if (query2 !== q) out.note = "با واریانت «" + query2 + "» یافت شد";
+          }
           return null;
         });
       }
-      return productsOnce(q).then(function () {
-        return Promise.all([servicesOnce(), personsOnce()]);
-      }).then(function () {
-        /* جستجوی دوم با واریانت ارقام لاتین اگر نتیجه‌ای نبود */
-        var empty = (kind === "product" || kind === "all") && !out.products.length;
-        if (empty && qAlt !== q) {
-          return productsOnce(qAlt).then(function () {
-            if (out.products.length) out.note = "با واریانت ارقام لاتین یافت شد";
-            return out;
-          });
+
+      function personsSoft() {
+        if ((kind !== "person" && kind !== "all") || out.persons.length) return Promise.resolve();
+        return apiFetch("GET", "/api/crud/person").then(function (r) {
+          var rows = (r.ok && isArr(r.json.rows)) ? r.json.rows : [];
+          var hits = rows.filter(function (row) {
+            return softMatch(row, ["name", "code", "mobile", "tel"]);
+          }).slice(0, SEARCH_LIMIT);
+          if (hits.length) {
+            out.persons = hits.map(function (row) {
+              return { id: row.id, name: row.name, code: row.code || "", type: row.type || "", mobile: row.mobile || row.tel || "" };
+            });
+            out.note = out.note || "با جستجوی نرم (بی‌توجهی به حروف بزرگ/کوچک) یافت شد";
+          }
+          return null;
+        });
+      }
+
+      function idLookup() {
+        if (!isId) return Promise.resolve();
+        var jobs = [];
+        if (kind === "product" || kind === "all") {
+          jobs.push(fetchProductById(q).then(function (p) {
+            if (p.ok) {
+              var row = p.row;
+              out.products = [{
+                id: row.id, name: row.name, code: row.serial || "", barcode: row.barcode || "",
+                unit: "", sellPrice: Number(row.sellPrice) || 0, buyPrice: Number(row.buyPrice) || 0,
+                amount: null, min: Number(row.minAmount) || 0, low: false
+              }];
+              out.note = "با شناسهٔ مستقیم یافت شد — همان id را در ثبت استفاده کن";
+            }
+            return null;
+          }));
         }
-        return out;
-      }).then(function (res) {
-        if (!res) return out;
+        if (kind === "person" || kind === "all") {
+          jobs.push(fetchPersonById(q).then(function (p) {
+            if (p.ok) {
+              var row = p.row;
+              out.persons = [{ id: row.id, name: row.name, code: row.code || "", type: row.type || "", mobile: row.mobile || row.tel || "" }];
+              out.note = "با شناسهٔ مستقیم یافت شد — همان id را در ثبت استفاده کن";
+            }
+            return null;
+          }));
+        }
+        return Promise.all(jobs).then(function () { return null; });
+      }
+
+      return idLookup().then(function () {
+        if (out.products.length || out.persons.length) return null;
+        return productsOnce(q).then(function () {
+          return Promise.all([servicesOnce(), personsOnce(q)]);
+        }).then(function () {
+          if (out.products.length || out.persons.length) return null;
+          if (qAlt !== q) {
+            return productsOnce(qAlt).then(function () {
+              if (out.products.length) return null;
+              return personsOnce(qAlt);
+            });
+          }
+          return null;
+        }).then(function () {
+          if (out.products.length || out.persons.length) return null;
+          return Promise.all([productsSoft(), personsSoft()]);
+        });
+      }).then(function () {
         out.matchedAny = !!(out.products.length || out.services.length || out.persons.length);
-        if (!out.matchedAny) out.note = out.note || "موردی یافت نشد — از کاربر ثبت دقیق‌تر یا ثبت کالای جدید را بخواه";
+        if (!out.matchedAny) out.note = out.note || "موردی یافت نشد — اگر کالای جدید است با create_product و اگر مشتری جدید است با create_person ثبت کن (با تایید کاربر)";
         return out;
       });
     },
@@ -1084,6 +1225,127 @@
     /* ---------- تاریخ و ساعت شمسی دستگاه ---------- */
     get_today_jalali_info: function () {
       return Promise.resolve(Object.assign({ ok: true }, PURE.todayJalaliInfo()));
+    },
+
+    /* ---------- ثبت کالا/خدمت جدید (تغییردهنده) ---------- */
+    create_product: function (args) {
+      args = args || {};
+      var name = String(args.name || "").trim();
+      if (!name) return Promise.resolve({ ok: false, message: "نام کالا یا خدمت داده نشد" });
+      var kind = String(args.kind || "product").toLowerCase() === "service" ? "service" : "product";
+      var sellPrice = PURE.normalizeNumericArg(args.sellPrice);
+      if (sellPrice == null || sellPrice < 0) sellPrice = 0;
+      var buyPrice = PURE.normalizeNumericArg(args.buyPrice);
+      if (buyPrice == null || buyPrice < 0) buyPrice = 0;
+      var serial = String(args.serial || args.code || "").trim();
+      var barcode = String(args.barcode || "").trim();
+      var minAmount = PURE.normalizeNumericArg(args.minAmount);
+      var desc = String(args.desc || "").trim();
+      var unitName = String(args.unitName || "عدد").trim() || "عدد";
+      var kindLabel = kind === "product" ? "کالا" : "خدمت";
+
+      /* یافتن واحد شمارش؛ اگر نبود ساخته می‌شود */
+      function resolveUnit() {
+        if (kind !== "product") return Promise.resolve({ ok: true, id: null, name: "" });
+        return apiFetch("GET", "/api/crud/unit?q=" + encodeURIComponent(unitName)).then(function (r) {
+          var rows = (r.ok && isArr(r.json.rows)) ? r.json.rows : [];
+          for (var i = 0; i < rows.length; i++) {
+            if (PURE.normSearch(rows[i].name) === PURE.normSearch(unitName)) return { ok: true, id: rows[i].id, name: rows[i].name };
+          }
+          if (rows.length) return { ok: true, id: rows[0].id, name: rows[0].name };
+          return apiFetch("POST", "/api/crud/unit", { name: unitName, status: true }).then(function (c) {
+            if (!c.ok || !(c.json && c.json.row)) return { ok: false, message: errMsg(c) || "ساخت واحد شمارش ناموفق بود" };
+            return { ok: true, id: c.json.row.id, name: c.json.row.name || unitName };
+          });
+        });
+      }
+
+      function execute() {
+        return resolveUnit().then(function (u) {
+          if (!u.ok) return { ok: false, message: u.message };
+          var body = { name: name, status: true };
+          if (kind === "product") {
+            if (u.id) body.unitId = u.id;
+            body.sellPrice = sellPrice;
+            body.buyPrice = buyPrice;
+            if (serial) body.serial = serial;
+            if (barcode) body.barcode = barcode;
+            if (minAmount != null) body.minAmount = minAmount;
+          } else {
+            body.price = sellPrice;
+          }
+          if (desc) body.desc = desc;
+          return apiFetch("POST", kind === "product" ? "/api/crud/product" : "/api/crud/service", body).then(function (r) {
+            if (!r.ok) return { ok: false, message: errMsg(r) };
+            var row = (r.json && r.json.row) || {};
+            var extra = kind === "product" ? (" — فروش " + fmtPrice(sellPrice) + " / خرید " + fmtPrice(buyPrice) + " تومان، واحد " + (u.name || unitName)) : (" — قیمت " + fmtPrice(sellPrice) + " تومان");
+            return { ok: true, committed: true, action: "create-product", kind: kind, id: row.id || "", name: row.name || name,
+              summary: kindLabel + " جدید «" + (row.name || name) + "» ثبت شد (شناسه: " + (row.id || "—") + ")" + extra };
+          });
+        });
+      }
+
+      var details = {
+        ok: true, preview: true, action: "create-product", name: name, kind: kind,
+        summary: "پیش‌نویس ثبت " + kindLabel + " جدید «" + name + "»" + (kind === "product" ? (" — فروش " + fmtPrice(sellPrice) + " / خرید " + fmtPrice(buyPrice) + " تومان، واحد " + unitName) : (" — قیمت " + fmtPrice(sellPrice) + " تومان"))
+      };
+      return finishMutating("create-product", details, {
+        title: "ثبت " + kindLabel + " جدید",
+        lines: [
+          { label: "نام", value: name },
+          { label: "نوع", value: kindLabel },
+          { label: "قیمت فروش", value: fmtPrice(sellPrice) + " تومان" },
+          { label: "قیمت خرید", value: kind === "product" ? (fmtPrice(buyPrice) + " تومان") : "—" },
+          { label: "واحد", value: kind === "product" ? unitName : "—" },
+          { label: "کد/بارکد", value: (serial || barcode) ? (serial + (barcode ? " / " + barcode : "")) : "—" },
+          { label: "توضیح", value: desc || "—" }
+        ],
+        execute: execute
+      });
+    },
+
+    /* ---------- ثبت مشتری/تامین‌کنندهٔ جدید (تغییردهنده) ---------- */
+    create_person: function (args) {
+      args = args || {};
+      var name = String(args.name || "").trim();
+      if (!name) return Promise.resolve({ ok: false, message: "نام طرف‌حساب داده نشد" });
+      var type = String(args.type || "حقیقی").trim();
+      if (["حقیقی", "حقوقی"].indexOf(type) < 0) type = "حقیقی";
+      var code = String(args.code || "").trim();
+      var mobile = String(args.mobile || "").trim();
+      var tel = String(args.tel || "").trim();
+      var desc = String(args.desc || "").trim();
+
+      function execute() {
+        var body = { name: name, type: type };
+        if (code) body.code = code;
+        if (mobile) body.mobile = mobile;
+        if (tel) body.tel = tel;
+        if (desc) body.desc = desc;
+        return apiFetch("POST", "/api/crud/person", body).then(function (r) {
+          if (!r.ok) return { ok: false, message: errMsg(r) };
+          var row = (r.json && r.json.row) || {};
+          return { ok: true, committed: true, action: "create-person", id: row.id || "", name: row.name || name,
+            summary: "طرف‌حساب «" + (row.name || name) + "» (" + type + ") ثبت شد (شناسه: " + (row.id || "—") + ") — اکنون می‌توانی فاکتور را با همین id ثبت کنی" };
+        });
+      }
+
+      var details = {
+        ok: true, preview: true, action: "create-person", name: name, type: type,
+        summary: "پیش‌نویس ثبت طرف‌حساب جدید «" + name + "» (" + type + ")"
+      };
+      return finishMutating("create-person", details, {
+        title: "ثبت طرف‌حساب جدید",
+        lines: [
+          { label: "نام", value: name },
+          { label: "نوع", value: type },
+          { label: "کد", value: code || "—" },
+          { label: "موبایل", value: mobile || "—" },
+          { label: "تلفن", value: tel || "—" },
+          { label: "توضیح", value: desc || "—" }
+        ],
+        execute: execute
+      });
     }
   };
 
@@ -1110,6 +1372,7 @@
   var NUMERIC_ARGS = {
     update_product_price: ["newPrice"],
     create_stock_movement: ["count"],
+    create_product: ["sellPrice", "buyPrice", "minAmount"],
     create_invoice_draft_or_commit: [],
     get_stock_and_price_report: []
   };
@@ -2011,7 +2274,7 @@
         { label: "روش ضبط", value: METHOD_LABELS[s.method] },
         { label: "ثبت مالی", value: COMMIT_LABELS[s.commitMode] },
         { label: "محدوده", value: SCOPE_LABELS[s.taskScope] },
-        { label: "مثال", value: "«موجودی چای خاور را بگو» — «فاکتور فروش برای احمدی، ده عدد چای دویست هزار تومان، نسیه» — «قیمت فروش کالفن را بکن سیصد هزار»" }
+        { label: "مثال", value: "«موجودی چای خاور را بگو» — «فاکتور فروش برای احمدی، ده عدد چای دویست هزار تومان، نسیه» — «ثبت کالای جدید پوشک ببی، فروش نود و خرید هفتاد هزار» — «قیمت فروش کالفن را بکن سیصد هزار»" }
       ], null);
     };
     V.closeVoice = function () {
