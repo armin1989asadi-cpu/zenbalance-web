@@ -1217,7 +1217,9 @@
         temperature: 0.2,
         signal: signal
       };
-      if (useTools) o.tools = decls;
+      /* فرم رسمی Gemini: اعلامیه‌های تابع باید داخل functionDeclarations باشند —
+         ارسال تخت باعث خطای ۴۰۰ «Unknown name 'name' at 'tools[0]'» می‌شود */
+      if (useTools) o.tools = [{ functionDeclarations: decls }];
       return ai.generateContent(o);
     }
 
@@ -2022,6 +2024,11 @@
       }
     };
     V.isOpenVoice = function () { return ov.style.display !== "none"; };
+
+    /* نقطهٔ ورود عمومی — هم‌تراز zenOpenScanner در zen-scan.js.
+       منوی zen-ui دکمهٔ «فرمان صوتی سریع» را با zenOpenVoice باز می‌کند؛
+       بدون این نام‌گذاری، هر بار پیام «ماژول فرمان صوتی بارگیری نشده» نمایش داده می‌شد. */
+    global.zenOpenVoice = V.openVoice;
   }
 
   if (typeof document !== "undefined") {

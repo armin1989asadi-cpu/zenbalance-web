@@ -353,7 +353,7 @@
     if (status === 400 || code === "INVALID_ARGUMENT")
       return "درخواست نامعتبر است (کد ۴۰۰) — نام مدل و تنظیمات را بررسی کنید: " + safeSlice(msg, 140);
     if (status === 0 || status == null)
-      return "ارتباط شبکه برقرار نشد — اتصال اینترنت، DNS یا گواهی امنیتی (TLS) را بررسی کنید" + (/fetch|network|load failed/i.test(msg) ? "" : ": " + safeSlice(msg, 120));
+      return "ارتباط شبکه برقرار نشد — اتصال اینترنت، DNS یا گواهی امنیتی (TLS) را بررسی کنید" + (/fetch|network|load failed/i.test(msg) ? "" : ": " + safeSlice(msg, 120)) + (ctx === "direct" ? " — اگر در ایران هستید، اتصال مستقیم به سرورهای گوگل مسدود است؛ در تنظیمات هوش مصنوعی حالت «پروکسی واسط» را انتخاب کنید" : "");
     return "خطای ارتباط با سرور (کد " + status + "): " + safeSlice(msg, 160);
   };
 
@@ -453,6 +453,21 @@
   /* ============================================================
      §6/§7  ساخت Payload استاندارد (Pure)
      ============================================================ */
+  /* نرمال‌سازی ابزارها — اگر اعلامیه‌های تابع به‌صورت تخت پاس داده شده باشند
+     (اشیای دارای name/description بدون پوشش رسمی)، به‌صورت
+     [{ functionDeclarations: [...] }] درمی‌آیند؛ در غیر این صورت سرور گوگل
+     درخواست را با خطای ۴۰۰ «Unknown name 'name' at 'tools[0]'» رد می‌کند.
+     فرم رسمی (دارای functionDeclarations یا ابزارهای داخلی) دست‌نخورده می‌ماند. */
+  PURE.normalizeToolsPayload = function (tools) {
+    var arr = isArray(tools) ? tools : [];
+    if (!arr.length) return arr;
+    for (var i = 0; i < arr.length; i++) {
+      var t = arr[i];
+      if (t && (t.functionDeclarations || t.googleSearch || t.codeExecution || t.googleSearchRetrieval)) return arr;
+    }
+    return [{ functionDeclarations: arr }];
+  };
+
   PURE.buildRequestPayload = function (o) {
     o = o || {};
     /* حالت محتویات خام — Function Calling چندمرحله‌ای (ZenVoice):
@@ -468,7 +483,7 @@
       var bodyR = { contents: o.rawContents, generationConfig: gcR };
       if (o.system && String(o.system).trim() !== "")
         bodyR.system_instruction = { parts: [{ text: String(o.system) }] };
-      if (isArray(o.tools) && o.tools.length) bodyR.tools = o.tools;
+      if (isArray(o.tools) && o.tools.length) bodyR.tools = PURE.normalizeToolsPayload(o.tools);
       if (o.toolConfig && typeof o.toolConfig === "object" && !isArray(o.toolConfig)) bodyR.toolConfig = o.toolConfig;
       return bodyR;
     }
@@ -493,7 +508,7 @@
     var body = { contents: contents, generationConfig: gc };
     if (o.system && String(o.system).trim() !== "")
       body.system_instruction = { parts: [{ text: String(o.system) }] };
-    if (isArray(o.tools) && o.tools.length) body.tools = o.tools;
+    if (isArray(o.tools) && o.tools.length) body.tools = PURE.normalizeToolsPayload(o.tools);
     if (o.toolConfig && typeof o.toolConfig === "object" && !isArray(o.toolConfig)) body.toolConfig = o.toolConfig;
     return body;
   };
