@@ -617,7 +617,8 @@
       "۴) پاسخ نهایی را فارسی، کوتاه و شفاف بده؛ برای عملیات ثبت‌شده، نوع سند، طرف‌حساب، ردیف‌ها و جمع کل را ذکر کن.",
       "۵) محدودهٔ مجاز دستورهای فعلی: " + scope + ". اگر کاربر چیزی خارج از این محدوده خواست، مودبانه توضیح بده که در تنظیمات فرمان صوتی محدوده را می‌تواند تغییر دهد.",
       "۶) " + commit,
-      "۷) اگر ابزاری خطا برگرداند (مثلاً تغییر قیمت فقط توسط ادمین اصلی مجاز است)، عین دلیل فنی را به کاربر بگو و راه‌حل پیشنهاد بده."
+      "۷) اگر ابزاری خطا برگرداند (مثلاً تغییر قیمت فقط توسط ادمین اصلی مجاز است)، عین دلیل فنی را به کاربر بگو و راه‌حل پیشنهاد بده.",
+      "۸) حافظهٔ گفتگو: تا ۶ مکالمهٔ قبلی همراه درخواست به تو بازگردانده می‌شود؛ اگر کاربر در پاسخ به پرسش قبلی‌ات اطلاعات تکمیلی داد (مثلاً نام کالا برای قیمت‌های اعلام‌شده)، همان درخواست قبلی را با اطلاعات تازه ادامه بده و هرگز نگو اطلاعاتی که خودت درخواست کرده بودی «موجود نیست» — مکالمه را از صفر شروع نکن."
     ].join("\n");
   };
 
@@ -1446,6 +1447,91 @@
     });
   }
 
+  /* ============================================================
+     §7-ب  حافظهٔ مکالمه — بازگرداندن تا ۶ مکالمهٔ قبلی به مدل
+     هدف: پیوستگی گفتگو. وقتی مدل برای ادامهٔ کار اطلاعات بیشتری می‌خواهد
+     (مثلاً «این قیمت‌ها برای چه کالا یا خدماتی است؟»)، پاسخ بعدی کاربر
+     باید به همان درخواست قبلی بچسبد و مدل فراموش نکند برای چه پرسیده بود.
+     هر تبادل موفق = نوبت کاربر + پاسخ نهایی مدل + یادداشت کوتاه نتایج
+     ابزارها؛ همه فقط متن، ذخیره در localStorage، پنجرهٔ ۶ مکالمهٔ آخر.
+     ============================================================ */
+  var CONV_LS_KEY = "zen_conv_history_v1";
+  var CONV_MAX_EXCHANGES = 6;          /* حداکثر ۶ مکالمهٔ قبلی به مدل برگردانده می‌شود */
+  var CONV_USER_MAX_CHARS = 2400;      /* سقف متن هر نوبت کاربر */
+  var CONV_MODEL_MAX_CHARS = 2200;     /* سقف متن پاسخ نهایی مدل */
+  var CONV_TOOLNOTE_MAX_CHARS = 900;   /* سقف یادداشت خلاصهٔ نتایج ابزارها */
+
+  function clampText(s, max) {
+    var t = String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+    if (t.length <= max) return t;
+    return t.slice(0, max) + " …";
+  }
+  PURE.clampConvText = clampText;
+
+  /* برش تاریخچه به آخرین «مکالمه‌ها» (هر مکالمه = یک نوبت واقعی کاربر) —
+     نوبت‌های سیستمی (یادداشت ابزارها) در شمارش مکالمه نمی‌آیند و
+     دنبالهٔ همیشه از نوبت کاربر شروع می‌شود */
+  PURE.trimConversation = function (turns, maxExchanges) {
+    var arr = [], src = isArr(turns) ? turns : [];
+    for (var i = 0; i < src.length; i++) {
+      var t = src[i];
+      if (t && (t.role === "user" || t.role === "model") && typeof t.text === "string" && t.text !== "")
+        arr.push({ role: t.role, text: t.text, sys: !!t.sys });
+    }
+    var n = Math.max(1, Number(maxExchanges) || CONV_MAX_EXCHANGES);
+    var seen = 0, start = 0, found = false;
+    for (var k = arr.length - 1; k >= 0; k--) {
+      if (arr[k].role === "user" && !arr[k].sys) {
+        seen++;
+        if (seen === n) { start = k; found = true; break; }
+      }
+    }
+    if (!found) start = 0;
+    return arr.slice(start);
+  };
+
+  /* ساخت contents ابتدایی حلقهٔ Function Calling:
+     تاریخچهٔ ۶ مکالمهٔ آخر + پیام فعلی کاربر؛ نوبت‌های هم‌نقشِ مجاور
+     ادغام می‌شوند تا همیشه یک‌درمیان user/model باشد (الزام Gemini) */
+  PURE.buildInitialContents = function (turns, userParts) {
+    var out = [];
+    var src = PURE.trimConversation(turns);
+    for (var i = 0; i < src.length; i++) {
+      var prev = out.length ? out[out.length - 1] : null;
+      if (prev && prev.role === src[i].role) prev.parts.push({ text: src[i].text });
+      else out.push({ role: src[i].role, parts: [{ text: src[i].text }] });
+    }
+    if (out.length && out[0].role === "model") out.shift(); /* گفتگو با user آغاز شود */
+    var parts = (isArr(userParts) && userParts.length) ? clone(userParts) : [{ text: "سلام" }];
+    var lastTurn = out.length ? out[out.length - 1] : null;
+    if (lastTurn && lastTurn.role === "user") lastTurn.parts = lastTurn.parts.concat(parts);
+    else out.push({ role: "user", parts: parts });
+    return out;
+  };
+
+  function loadConversation() {
+    var raw = lsGet(CONV_LS_KEY);
+    if (!raw) return [];
+    try { return PURE.trimConversation(JSON.parse(raw)); } catch (e) { return []; }
+  }
+  function saveConversation(turns) { lsSet(CONV_LS_KEY, JSON.stringify(turns)); }
+
+  V.getConversationTurns = function () { return loadConversation(); };
+  V.clearConversationMemory = function () { saveConversation([]); return true; };
+
+  /* ثبت یک تبادل کامل — در پایان هر فرمان موفق صدا زده می‌شود */
+  V.noteConversationExchange = function (userText, modelText, toolNote) {
+    var turns = loadConversation();
+    var u = clampText(userText, CONV_USER_MAX_CHARS);
+    var m = clampText(modelText, CONV_MODEL_MAX_CHARS);
+    var n = clampText(toolNote, CONV_TOOLNOTE_MAX_CHARS);
+    if (u) turns.push({ role: "user", text: u });
+    if (m) turns.push({ role: "model", text: m });
+    if (n) turns.push({ role: "user", text: "(سیستم — یادآوری نتایج ابزارهای همین درخواست: " + n + ")", sys: true });
+    saveConversation(PURE.trimConversation(turns));
+    return true;
+  };
+
   V.runCommand = function (opts) {
     opts = opts || {};
     if (!settings) loadSettings();
@@ -1461,7 +1547,10 @@
 
     fire({ type: "runStart", hasAudio: !!opts.audioBase64, hasText: !!opts.text });
 
-    var contents = [{ role: "user", parts: buildUserParts(opts) }];
+    /* حافظهٔ مکالمه — ۶ مکالمهٔ قبلی + پیام فعلی؛ و ردپای متنی فرمان برای ثبت در پایان اجرا */
+    var userEcho = opts.audioBase64 ? "(دستور صوتی کاربر)" : clampText(String(opts.text || ""), CONV_USER_MAX_CHARS);
+    var contents = PURE.buildInitialContents(V.getConversationTurns(), buildUserParts(opts));
+    var toolNotes = [];
     var decls = PURE.toolDeclarations;
     var sys = PURE.buildSystemInstruction(settings);
 
@@ -1470,6 +1559,12 @@
       res = res || {};
       res.latencyMs = Math.round(now() - t0);
       res.hops = hops;
+      /* ثبت تبادل موفق در حافظهٔ مکالمه — فقط پاسخ نهایی مدل، نه گام‌های میانی */
+      if (res.ok && !res.cancelled) {
+        var mt = String(res.finalText != null ? res.finalText : (res.text || "")).trim();
+        var note = toolNotes.length ? toolNotes.join(" | ") : "";
+        if (mt || note) V.noteConversationExchange(userEcho, mt, note);
+      }
       fire({ type: "runEnd", ok: !!res.ok, message: res.message || res.text || "" });
       return res;
     }
@@ -1495,6 +1590,8 @@
           fire({ type: "toolCall", name: call && call.name, args: clone(call && call.args) });
           return V.runToolNow(call && call.name, call && call.args).then(function (res) {
             fire({ type: "toolResult", name: call && call.name, result: clone(res) });
+            /* خلاصهٔ متنی نتیجهٔ ابزار برای حافظهٔ مکالمه — تا مدل در فرمان بعدی داده‌ها را فراموش نکند */
+            try { toolNotes.push(String((call && call.name) || "?") + " → " + JSON.stringify(res)); } catch (e) {}
             frParts.push(PURE.buildFunctionResponsePart(call, res));
           });
         });
