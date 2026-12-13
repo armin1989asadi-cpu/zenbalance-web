@@ -1078,6 +1078,10 @@
       if (can("ورود کالا")) push("ورود کالا به انبار", "انبارداری", function () { runAction("ورود کالا"); });
       if (can("کالاها")) push("کالاها", "مدیریت کالاها", function () { runAction("کالاها"); });
       if (can("اشخاص")) push("اشخاص", "مدیریت مشتریان و فروشندگان", function () { runAction("اشخاص"); });
+      push("تنظیمات", "پنجرهٔ یکپارچهٔ تنظیمات همه بخش‌ها", function () {
+        if (typeof window.zenOpenSettings === "function") window.zenOpenSettings();
+        else showToast("پنجرهٔ تنظیمات بارگیری نشده است");
+      });
       return { sec: sec, items: items };
     }
 
@@ -1508,6 +1512,11 @@
   function dockPending(draft) {
     if (!dock || !draft) return;
     dockStatus("");
+    /* ویرایش پیش‌نویس → رویداد pending دوباره می‌آید — کارت قبلی همان id حذف می‌شود */
+    if (draft.id) {
+      if (!dock.cards) dock.cards = {};
+      if (dock.cards[draft.id] && dock.cards[draft.id].parentNode) dock.cards[draft.id].parentNode.removeChild(dock.cards[draft.id]);
+    }
     var c = document.createElement("div");
     c.className = "zen-dock-card";
     var t = document.createElement("div");
@@ -1537,15 +1546,25 @@
     no.type = "button";
     no.className = "g";
     no.textContent = "لغو";
+    var ed = document.createElement("button");
+    ed.type = "button";
+    ed.className = "g";
+    ed.textContent = "ویرایش";
+    ed.addEventListener("click", function () {
+      if (typeof window.zenOpenDraftEditor === "function") window.zenOpenDraftEditor(draft.id);
+      else showToast("ویرایشگر پیش‌نویس بارگیری نشده است");
+    });
     ok.addEventListener("click", function () {
       ok.disabled = true;
       no.disabled = true;
+      ed.disabled = true;
       var V = dockV();
       if (!(V && V.Pending && V.Pending.confirm)) return;
       V.Pending.confirm(draft.id).then(function (res) {
         if (dock && (!res || !res.ok)) {
           ok.disabled = false;
           no.disabled = false;
+          ed.disabled = false;
           dockBubble((res && res.message) || "ثبت ناموفق", "err");
         }
       });
@@ -1553,14 +1572,17 @@
     no.addEventListener("click", function () {
       ok.disabled = true;
       no.disabled = true;
+      ed.disabled = true;
       var V = dockV();
       if (V && V.Pending && V.Pending.cancel) V.Pending.cancel(draft.id);
       c.style.opacity = ".5";
     });
     btns.appendChild(ok);
     btns.appendChild(no);
+    btns.appendChild(ed);
     c.appendChild(btns);
     dock.list.appendChild(c);
+    if (draft.id) dock.cards[draft.id] = c;
     dock.list.scrollTop = dock.list.scrollHeight;
   }
 
@@ -3023,4 +3045,587 @@
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();
+})();
+
+/* ============================================================
+   پنجرهٔ یکپارچهٔ تنظیمات (یک ورودی، تب‌بندی‌شده) + ویرایشگر دستی پیش‌نویس
+   — تمام موارد هر پیش‌نویس (فاکتور/سند انبار/قیمت/کالا/طرف‌حساب)
+     در پنجرهٔ جدید قابل تغییر یا ورود دستی است.
+   — تنظیمات همهٔ بخش‌ها (عمومی/فروش و انبار، فرمان صوتی، هوش مصنوعی و اسکن)
+     در یک پنجره با تب‌های مرتبط به هر بخش.
+   ============================================================ */
+(function () {
+  "use strict";
+  if (window.__zenSettingsDraftsOn) return;
+  window.__zenSettingsDraftsOn = 1;
+
+  var doc = document;
+
+  function toast(msg) {
+    try {
+      var t = doc.createElement("div");
+      t.textContent = String(msg || "");
+      t.style.cssText = "position:fixed;bottom:64px;left:50%;transform:translateX(-50%);background:#111827;color:#fff;padding:8px 14px;border-radius:10px;font-size:13px;z-index:100000;box-shadow:0 4px 14px rgba(0,0,0,.25);max-width:80vw;text-align:center";
+      doc.body.appendChild(t);
+      setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, 2400);
+    } catch (e) {}
+  }
+
+  /* ---------- سازنده‌های مینیمال ---------- */
+  function h(tag, css, text) {
+    var e = doc.createElement(tag);
+    if (css) e.style.cssText = css;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  var INP = "flex:1;min-width:0;padding:7px 9px;border:1px solid #d1d5db;border-radius:8px;font-size:13px;background:#fff;color:#111827";
+  var BTN = "padding:8px 14px;border-radius:9px;border:1px solid #d1d5db;background:#f3f4f6;color:#111827;font-size:13px;cursor:pointer";
+  var BTN_P = "padding:8px 16px;border-radius:9px;border:none;background:#2563eb;color:#fff;font-size:13px;cursor:pointer";
+  function inp(value, placeholder, extra) {
+    var e = doc.createElement("input");
+    e.type = "text";
+    e.value = value == null ? "" : String(value);
+    if (placeholder) e.placeholder = placeholder;
+    e.style.cssText = INP + (extra ? ";" + extra : "");
+    return e;
+  }
+  function num(value, extra) {
+    var e = inp(value == null ? "" : value, "", extra);
+    e.type = "number";
+    e.inputMode = "numeric";
+    e.dir = "ltr";
+    e.style.textAlign = "left";
+    return e;
+  }
+  function sel(options, value, css) {
+    var s = doc.createElement("select");
+    s.style.cssText = (css || INP);
+    for (var i = 0; i < options.length; i++) {
+      var o = doc.createElement("option");
+      o.value = options[i][0];
+      o.textContent = options[i][1];
+      if (String(value) === String(options[i][0])) o.selected = true;
+      s.appendChild(o);
+    }
+    return s;
+  }
+  function fieldRow(labelText, control) {
+    var r = h("div", "display:flex;gap:8px;align-items:center;margin:0 0 8px 0");
+    var lab = h("span", "width:104px;flex:none;font-size:12px;color:#6b7280", labelText);
+    r.appendChild(lab);
+    r.appendChild(control);
+    return r;
+  }
+  function switchRow(labelText, hint, checked, onChange) {
+    var box = h("div", "display:flex;gap:10px;align-items:flex-start;margin:0 0 12px 0;padding:10px 12px;border:1px solid #e5e7eb;border-radius:12px;background:#f9fafb");
+    var sw = doc.createElement("input");
+    sw.type = "checkbox";
+    sw.checked = !!checked;
+    sw.style.cssText = "width:18px;height:18px;flex:none;margin-top:2px;accent-color:#2563eb;cursor:pointer";
+    sw.addEventListener("change", function () { onChange(!!sw.checked); });
+    var txt = h("div", "flex:1");
+    txt.appendChild(h("div", "font-size:13px;color:#111827", labelText));
+    if (hint) txt.appendChild(h("div", "font-size:11px;color:#6b7280;margin-top:3px", hint));
+    box.appendChild(sw);
+    box.appendChild(txt);
+    return box;
+  }
+
+  /* ---------- اسکلت پنجره (شیٹ مودال) ---------- */
+  var openSheetEl = null;
+  function closeSheet() {
+    if (openSheetEl && openSheetEl.parentNode) openSheetEl.parentNode.removeChild(openSheetEl);
+    openSheetEl = null;
+  }
+  function openSheet(titleText, build, opts) {
+    closeSheet();
+    opts = opts || {};
+    var ov = h("div", "position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:99990;display:flex;align-items:center;justify-content:center;padding:14px");
+    ov.addEventListener("click", function (e) { if (e.target === ov) closeSheet(); });
+    var sheet = h("div", "background:#fff;border-radius:16px;width:" + (opts.wide ? "640px" : "560px") + ";max-width:96vw;max-height:86vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 18px 60px rgba(0,0,0,.3);direction:rtl");
+    var headBar = h("div", "display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid #e5e7eb;flex:none");
+    headBar.appendChild(h("div", "font-size:14px;font-weight:700;color:#111827", titleText));
+    var x = h("button", "border:none;background:transparent;font-size:18px;cursor:pointer;color:#6b7280;padding:2px 6px", "✕");
+    x.addEventListener("click", closeSheet);
+    headBar.appendChild(x);
+    var body = h("div", "flex:1;overflow:auto;padding:14px 16px;font-family:inherit");
+    var foot = h("div", "display:flex;gap:8px;justify-content:flex-start;padding:10px 16px;border-top:1px solid #e5e7eb;flex:none;background:#fafafa");
+    sheet.appendChild(headBar);
+    sheet.appendChild(body);
+    sheet.appendChild(foot);
+    ov.appendChild(sheet);
+    doc.body.appendChild(ov);
+    openSheetEl = ov;
+    build(body, foot, closeSheet);
+    return { body: body, foot: foot, close: closeSheet };
+  }
+  function sheetButton(foot, label, primary, onClick) {
+    var b = h("button", primary ? BTN_P : BTN, label);
+    b.type = "button";
+    b.addEventListener("click", onClick);
+    foot.appendChild(b);
+    return b;
+  }
+
+  /* ============================================================
+     ۱) ویرایشگر دستی پیش‌نویس — پنجرهٔ جدید با امکان تغییر همهٔ موارد
+     ============================================================ */
+  function fmtP(n) {
+    try { var v = Math.round(Number(n) || 0); return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, "٬"); } catch (e) { return String(n); }
+  }
+  function computeTotals(items, discount) {
+    var sub = 0, tax = 0;
+    (items || []).forEach(function (it) {
+      var c = Number(it.count) || 0, p = Number(it.unitPrice) || 0, dd = Number(it.discount) || 0, tx = Number(it.tax) || 0;
+      sub += c * p - dd;
+      tax += (c * p - dd) * tx / 100;
+    });
+    sub = Math.round(sub); tax = Math.round(tax);
+    return { sub: sub, taxAmount: tax, total: Math.max(0, sub + tax - (Number(discount) || 0)) };
+  }
+
+  /* جدول ردیف‌ها — ستون‌ها بر اساس نوع سند */
+  function itemsTable(container, items, columns, onDirty) {
+    function render() {
+      while (container.firstChild) container.removeChild(container.firstChild);
+      var headR = h("div", "display:flex;gap:6px;margin:0 0 4px 0");
+      columns.forEach(function (c) {
+        headR.appendChild(h("span", "flex:" + (c.flex || 1) + ";font-size:11px;color:#6b7280;text-align:right", c.label));
+      });
+      headR.appendChild(h("span", "width:30px;flex:none"));
+      container.appendChild(headR);
+      items.forEach(function (it, idx) {
+        var r = h("div", "display:flex;gap:6px;align-items:center;margin:0 0 6px 0");
+        columns.forEach(function (c) {
+          var ctl;
+          if (c.type === "num") {
+            ctl = num(it[c.key], "flex:" + (c.flex || 1));
+            ctl.addEventListener("input", function () {
+              it[c.key] = (ctl.value === "" ? null : Number(ctl.value));
+              if (onDirty) onDirty();
+            });
+          } else {
+            ctl = inp(it[c.key], c.ph || "", "flex:" + (c.flex || 1));
+            ctl.addEventListener("input", function () { it[c.key] = ctl.value; if (onDirty) onDirty(); });
+          }
+          r.appendChild(ctl);
+        });
+        var del = h("button", "width:30px;height:30px;flex:none;border:1px solid #fca5a5;background:#fef2f2;color:#dc2626;border-radius:8px;cursor:pointer;font-size:13px", "✕");
+        del.type = "button";
+        del.addEventListener("click", function () {
+          items.splice(idx, 1);
+          render();
+          if (onDirty) onDirty();
+        });
+        r.appendChild(del);
+        container.appendChild(r);
+      });
+      var add = h("button", BTN, "+ افزودن ردیف");
+      add.type = "button";
+      add.addEventListener("click", function () {
+        var row0 = {};
+        columns.forEach(function (c) { row0[c.key] = (c.type === "num") ? (c.key === "count" ? 1 : 0) : ""; });
+        if (columns.some(function (c) { return c.key === "tax"; })) row0.tax = 0;
+        items.push(row0);
+        render();
+        if (onDirty) onDirty();
+      });
+      container.appendChild(add);
+    }
+    render();
+    return { render: render };
+  }
+
+  function buildInvoiceEditor(body, data, saveState) {
+    var personId = inp(data.personId, "شناسه طرف‌حساب");
+    personId.addEventListener("input", function () { data.personId = personId.value.trim(); saveState(); });
+    body.appendChild(fieldRow("شناسه طرف", personId));
+    var personName = inp(data.personName, "نام طرف‌حساب");
+    personName.addEventListener("input", function () { data.personName = personName.value; saveState(); });
+    body.appendChild(fieldRow("نام طرف", personName));
+    var date = inp(data.date, "۱۴۰۴/۰۱/۰۱");
+    date.addEventListener("input", function () { data.date = date.value.trim(); saveState(); });
+    body.appendChild(fieldRow("تاریخ", date));
+    var pay = sel([["نقدی", "نقدی"], ["نسیه", "نسیه"], ["کارت", "کارت"]], data.payType || "نقدی");
+    pay.addEventListener("change", function () { data.payType = pay.value; saveState(); });
+    body.appendChild(fieldRow("تسویه", pay));
+    var disc = num(data.discount);
+    disc.addEventListener("input", function () { data.discount = (disc.value === "" ? 0 : Number(disc.value)); saveState(); updateTot(); });
+    body.appendChild(fieldRow("تخفیف کل", disc));
+    var desc = inp(data.desc, "توضیح فاکتور");
+    desc.addEventListener("input", function () { data.desc = desc.value; saveState(); });
+    body.appendChild(fieldRow("توضیح", desc));
+
+    body.appendChild(h("div", "font-size:12px;font-weight:700;color:#111827;margin:14px 0 6px 0", "ردیف‌های فاکتور"));
+    var tableBox = h("div");
+    body.appendChild(tableBox);
+    var cols = [
+      { key: "productId", label: "شناسه کالا", flex: 1.2 },
+      { key: "title", label: "نام کالا", flex: 1.6 },
+      { key: "count", label: "تعداد", type: "num", flex: 0.8 },
+      { key: "unitPrice", label: "قیمت واحد", type: "num", flex: 1.2 },
+      { key: "discount", label: "تخفیف", type: "num", flex: 0.9 },
+      { key: "tax", label: "مالیات٪", type: "num", flex: 0.7 }
+    ];
+    var totalsLine = h("div", "font-size:13px;color:#111827;font-weight:700;margin:10px 0");
+    function updateTot() {
+      var t = computeTotals(data.items, data.discount);
+      totalsLine.textContent = "جمع اقلام: " + fmtP(t.sub) + " — مالیات: " + fmtP(t.taxAmount) + " — تخفیف کل: " + fmtP(Number(data.discount) || 0) + " — جمع نهایی: " + fmtP(t.total) + " تومان";
+    }
+    itemsTable(tableBox, data.items, cols, updateTot);
+    body.appendChild(totalsLine);
+    updateTot();
+  }
+
+  function buildStoreEditor(body, data, saveState) {
+    var renderItems = null; /* بعداً مقداردهی می‌شود */
+    var kindSel = sel([["ENTER", "ورود کالا"], ["EXIT", "خروج کالا"], ["ENTER_BACK", "برگشت ورود"], ["EXIT_BACK", "برگشت خروج"]], data.kind);
+    kindSel.addEventListener("change", function () {
+      data.kind = kindSel.value;
+      data.invoiceId = "";
+      data.invoiceNumber = "";
+      invInfo.textContent = "فاکتور مبنا انتخاب نشده";
+      saveState();
+      if (renderItems) renderItems();
+    });
+    body.appendChild(fieldRow("نوع سند", kindSel));
+
+    /* انتخاب فاکتور باز مبنای سند */
+    var invWrap = h("div", "display:flex;gap:8px;align-items:center;margin:0 0 8px 0");
+    var invSel = sel([["", "— انتخاب فاکتور —"]], "", "flex:1;min-width:0;padding:7px 9px;border:1px solid #d1d5db;border-radius:8px;font-size:13px;background:#fff");
+    var invBtn = h("button", BTN, "نمایش فاکتورهای باز");
+    invBtn.type = "button";
+    var invInfo = h("span", "font-size:11px;color:#6b7280;flex:none", data.invoiceNumber ? ("فاکتور شماره " + data.invoiceNumber) : "فاکتور مبنا انتخاب نشده");
+    var INVOICE_KIND_FOR_DOC = { ENTER: "BUY", EXIT: "SELL", ENTER_BACK: "BUY_BACK", EXIT_BACK: "SELL_BACK" };
+    invBtn.addEventListener("click", function () {
+      var V = window.ZenVoice;
+      if (!V || !V.runToolNow) { toast("ماژول فرمان بارگیری نشده است"); return; }
+      invBtn.disabled = true;
+      invBtn.textContent = "در حال دریافت…";
+      V.runToolNow("list_open_invoices", { kind: INVOICE_KIND_FOR_DOC[String(data.kind)] || "SELL" }).then(function (res) {
+        invBtn.disabled = false;
+        invBtn.textContent = "نمایش فاکتورهای باز";
+        while (invSel.options.length > 1) invSel.remove(1);
+        if (!res || !res.ok || !(res.invoices || []).length) {
+          toast((res && res.message) || "فاکتوری برای این نوع سند یافت نشد");
+          return;
+        }
+        res.invoices.forEach(function (iv) {
+          var o = doc.createElement("option");
+          o.value = String(iv.id || "");
+          o.textContent = "شماره " + (iv.number != null ? iv.number : "—") + " — " + (iv.date || "") + " — " + fmtP(iv.total) + " تومان";
+          o.setAttribute("data-idx", String(invSel.options.length));
+          o.__inv = iv;
+          invSel.appendChild(o);
+        });
+        toast(res.count + " فاکتور یافت شد");
+      });
+    });
+    invSel.addEventListener("change", function () {
+      var o = invSel.options[invSel.selectedIndex];
+      var iv = o && o.__inv;
+      if (!iv) return;
+      data.invoiceId = String(iv.id || "");
+      data.invoiceNumber = iv.number != null ? String(iv.number) : "";
+      data.personId = String(iv.personId || "");
+      data.desc = "سند انبار بر اساس فاکتور شماره " + data.invoiceNumber;
+      data.items = (iv.items || []).map(function (b) {
+        return { productId: String(b.productId || ""), title: String(b.title || ""), count: Number(b.count) || 1 };
+      });
+      if (!data.items.length) data.items = [{ productId: "", title: "", count: 1 }];
+      invInfo.textContent = "فاکتور شماره " + data.invoiceNumber + " (" + data.items.length + " ردیف)";
+      saveState();
+      if (renderItems) renderItems();
+      toast("ردیف‌ها از فاکتور شماره " + data.invoiceNumber + " پر شد — قابل ویرایش");
+    });
+    invWrap.appendChild(invSel);
+    invWrap.appendChild(invBtn);
+    body.appendChild(invWrap);
+    body.appendChild(invInfo);
+
+    var storeId = inp(data.storeId, "خالی = انبار پیش‌فرض");
+    storeId.addEventListener("input", function () { data.storeId = storeId.value.trim(); saveState(); });
+    body.appendChild(fieldRow("انبار", storeId));
+    var dateS = inp(data.date, "۱۴۰۴/۰۱/۰۱");
+    dateS.addEventListener("input", function () { data.date = dateS.value.trim(); saveState(); });
+    body.appendChild(fieldRow("تاریخ", dateS));
+    var descS = inp(data.desc, "توضیح سند");
+    descS.addEventListener("input", function () { data.desc = descS.value; saveState(); });
+    body.appendChild(fieldRow("توضیح", descS));
+
+    body.appendChild(h("div", "font-size:12px;font-weight:700;color:#111827;margin:14px 0 6px 0", "ردیف‌های سند انبار"));
+    var tableBox = h("div");
+    body.appendChild(tableBox);
+    var cols = [
+      { key: "productId", label: "شناسه کالا", flex: 1.2 },
+      { key: "title", label: "نام کالا", flex: 2 },
+      { key: "count", label: "مقدار", type: "num", flex: 0.9 }
+    ];
+    itemsTable(tableBox, data.items, cols, null);
+    renderItems = function () {
+      while (tableBox.firstChild) tableBox.removeChild(tableBox.firstChild);
+      itemsTable(tableBox, data.items, cols, null);
+    };
+  }
+
+  window.zenOpenDraftEditor = function (id) {
+    var V = window.ZenVoice;
+    if (!V || !V.Pending || !V.Pending.get) { toast("ماژول فرمان بارگیری نشده است — صفحه را بروزرسانی کنید"); return; }
+    var d = V.Pending.get(id);
+    if (!d || !d.data) { toast("پیش‌نویس یافت نشد یا قبلاً ثبت/لغو شده است"); return; }
+    /* نسخهٔ کاری — با ذخیره اعمال می‌شود */
+    var data = JSON.parse(JSON.stringify(d.data));
+    if (!Array.isArray(data.items) || !data.items.length) data.items = [{ productId: "", title: "", count: 1, unitPrice: 0, discount: 0, tax: 0 }];
+
+    var sheet = openSheet("ویرایش دستی پیش‌نویس — " + (d.title || ""), function (body, foot) {
+      var kind = String(d.kind || "");
+      if (kind === "invoice") buildInvoiceEditor(body, data, function () {});
+      else if (kind === "store") {
+        buildStoreEditor(body, data, function () {});
+      } else if (kind === "price") {
+        var np = num(data.newPrice);
+        np.addEventListener("input", function () { data.newPrice = (np.value === "" ? null : Number(np.value)); });
+        body.appendChild(fieldRow("قیمت جدید", np));
+        body.appendChild(h("div", "font-size:12px;color:#6b7280", "کالا: " + (data.productName || data.productId || "—")));
+      } else if (kind === "create-product") {
+        var nameI = inp(data.name, "نام کالا/خدمت");
+        nameI.addEventListener("input", function () { data.name = nameI.value; });
+        body.appendChild(fieldRow("نام", nameI));
+        var kindI = sel([["product", "کالا"], ["service", "خدمت"]], data.kind || "product");
+        kindI.addEventListener("change", function () { data.kind = kindI.value; });
+        body.appendChild(fieldRow("نوع", kindI));
+        var sp = num(data.sellPrice);
+        sp.addEventListener("input", function () { data.sellPrice = (sp.value === "" ? 0 : Number(sp.value)); });
+        body.appendChild(fieldRow("قیمت فروش", sp));
+        var bp = num(data.buyPrice);
+        bp.addEventListener("input", function () { data.buyPrice = (bp.value === "" ? 0 : Number(bp.value)); });
+        body.appendChild(fieldRow("قیمت خرید", bp));
+        var un = inp(data.unitName || "عدد");
+        un.addEventListener("input", function () { data.unitName = un.value.trim(); });
+        body.appendChild(fieldRow("واحد", un));
+        var ser = inp(data.serial);
+        ser.addEventListener("input", function () { data.serial = ser.value.trim(); });
+        body.appendChild(fieldRow("کد", ser));
+        var bar = inp(data.barcode);
+        bar.addEventListener("input", function () { data.barcode = bar.value.trim(); });
+        body.appendChild(fieldRow("بارکد", bar));
+        var ma = num(data.minAmount);
+        ma.addEventListener("input", function () { data.minAmount = (ma.value === "" ? null : Number(ma.value)); });
+        body.appendChild(fieldRow("حد هشدار", ma));
+        var de = inp(data.desc);
+        de.addEventListener("input", function () { data.desc = de.value; });
+        body.appendChild(fieldRow("توضیح", de));
+      } else if (kind === "create-person") {
+        var nm = inp(data.name, "نام شخص یا شرکت");
+        nm.addEventListener("input", function () { data.name = nm.value; });
+        body.appendChild(fieldRow("نام", nm));
+        var ty = sel([["حقیقی", "حقیقی"], ["حقوقی", "حقوقی"]], data.type || "حقیقی");
+        ty.addEventListener("change", function () { data.type = ty.value; });
+        body.appendChild(fieldRow("نوع", ty));
+        var cd = inp(data.code);
+        cd.addEventListener("input", function () { data.code = cd.value.trim(); });
+        body.appendChild(fieldRow("کد", cd));
+        var mo = inp(data.mobile);
+        mo.addEventListener("input", function () { data.mobile = mo.value.trim(); });
+        body.appendChild(fieldRow("موبایل", mo));
+        var te = inp(data.tel);
+        te.addEventListener("input", function () { data.tel = te.value.trim(); });
+        body.appendChild(fieldRow("تلفن", te));
+        var de2 = inp(data.desc);
+        de2.addEventListener("input", function () { data.desc = de2.value; });
+        body.appendChild(fieldRow("توضیح", de2));
+      } else {
+        body.appendChild(h("div", "font-size:13px;color:#6b7280", "این پیش‌نویس فیلد قابل ویرایش ندارد"));
+      }
+      sheetButton(foot, "ذخیره ویرایش", true, function () {
+        var res = V.Pending.update(id, { data: data });
+        if (res && res.ok) { toast("ویرایش ذخیره شد — کارت پیش‌نویس به‌روزرسانی شد"); closeSheet(); }
+        else toast((res && res.message) || "ذخیرهٔ ویرایش ناموفق بود");
+      });
+      sheetButton(foot, "بستن بدون ذخیره", false, closeSheet);
+    }, { wide: (String(d.kind) === "invoice" || String(d.kind) === "store") });
+  };
+
+  /* ============================================================
+     ۲) پنجرهٔ یکپارچهٔ تنظیمات — تنها پنجرهٔ تنظیمات برنامه، تب‌بندی‌شده
+     ============================================================ */
+  window.zenOpenSettings = function (startTab) {
+    var V = window.ZenVoice;
+    var Z = window.ZenAI;
+    if (!V && !Z) { toast("ماژول‌های تنظیمات بارگیری نشده‌اند"); return; }
+
+    var TABS = [
+      ["general", "عمومی و فروش/انبار"],
+      ["voice", "فرمان صوتی"],
+      ["ai", "هوش مصنوعی و اسکن"]
+    ];
+    var sheet = openSheet("تنظیمات", function (body, foot) {
+      var tabBar = h("div", "display:flex;gap:6px;margin:0 0 14px 0;flex-wrap:wrap");
+      var content = h("div");
+      body.appendChild(tabBar);
+      body.appendChild(content);
+
+      function tabBtn(key, label) {
+        var b = h("button", BTN, label);
+        b.type = "button";
+        b.addEventListener("click", function () { render(key); });
+        return b;
+      }
+      TABS.forEach(function (t) { tabBar.appendChild(tabBtn(t[0], t[1])); });
+      var activeBtns = Array.prototype.slice.call(tabBar.children);
+
+      function markActive(key) {
+        activeBtns.forEach(function (b, i) {
+          b.style.background = (TABS[i][0] === key) ? "#2563eb" : "#f3f4f6";
+          b.style.color = (TABS[i][0] === key) ? "#fff" : "#111827";
+          b.style.border = (TABS[i][0] === key) ? "none" : "1px solid #d1d5db";
+        });
+      }
+
+      /* --- تب عمومی و فروش/انبار --- */
+      function renderGeneral() {
+        while (content.firstChild) content.removeChild(content.firstChild);
+        var p = V.getPrefs();
+        content.appendChild(h("div", "font-size:12px;color:#6b7280;margin:0 0 10px 0", "این تنظیمات روی ثبت فاکتور و سند انبار (صوتی و متنی) اعمال می‌شود"));
+        content.appendChild(switchRow(
+          "اجازهٔ فروش کالای فاقد موجودی",
+          "روشن = رفتار فعلی برنامه (فروش هر مقدار). خاموش = فروش فقط بر اساس موجودی هر کالا مجاز است و از فروش بیش از موجودی جلوگیری می‌شود.",
+          p.sellWithoutStock,
+          function (v) { V.updatePrefs({ sellWithoutStock: v }); toast(v ? "اجازهٔ فروش بدون موجودی فعال شد" : "فروش فقط بر اساس موجودی مجاز شد"); }
+        ));
+        content.appendChild(switchRow(
+          "سند انبار خودکار پس از فاکتور",
+          "روشن = پس از ثبت فاکتور خرید، سند ورود کالا و پس از فاکتور فروش، سند خروج کالا به‌صورت خودکار بر اساس همان فاکتور ثبت می‌شود.",
+          p.autoStoreDocs,
+          function (v) { V.updatePrefs({ autoStoreDocs: v }); toast(v ? "سند انبار خودکار فعال شد" : "سند انبار خودکار خاموش شد"); }
+        ));
+      }
+
+      /* --- تب فرمان صوتی --- */
+      function renderVoice() {
+        while (content.firstChild) content.removeChild(content.firstChild);
+        var s = V.getSettings();
+        var methodSel = sel([
+          ["GEMINI_AUDIO_HTTP", "ضبط و ارسال به مدل — بالاترین دقت برای فارسی"],
+          ["DEVICE_SPEECH_RECOGNIZER", "تبدیل گفتار روی خود گوشی"]
+        ], s.method);
+        methodSel.addEventListener("change", function () { V.updateSettings({ method: methodSel.value }); toast("روش ضبط ذخیره شد"); });
+        content.appendChild(fieldRow("روش دریافت صدا", methodSel));
+        var sec = num(s.maxSeconds || 35);
+        sec.addEventListener("change", function () { V.updateSettings({ maxSeconds: Number(sec.value) || 35 }); toast("سقف ضبط ذخیره شد"); });
+        content.appendChild(fieldRow("سقف ضبط (ثانیه)", sec));
+        var cmSel = sel([
+          ["PREVIEW_BEFORE_COMMIT", "پیش‌نمایش و تایید قبل از ثبت (پیشنهادی)"],
+          ["AUTO_COMMIT", "ثبت مستقیم بدون تایید"]
+        ], s.commitMode);
+        cmSel.addEventListener("change", function () { V.updateSettings({ commitMode: cmSel.value }); toast("حالت تایید ذخیره شد"); });
+        content.appendChild(fieldRow("حالت ثبت", cmSel));
+        var scSel = sel([
+          ["ALL", "همه عملیات مجاز"],
+          ["READ_ONLY", "فقط استعلام و گزارش"],
+          ["INVOICES_ONLY", "فقط فاکتور فروش/خرید"],
+          ["STORE_PRICE_ONLY", "فقط انبار و قیمت"]
+        ], s.taskScope);
+        scSel.addEventListener("change", function () { V.updateSettings({ taskScope: scSel.value }); toast("محدودهٔ مجاز ذخیره شد"); });
+        content.appendChild(fieldRow("محدودهٔ مجاز", scSel));
+        var clr = h("button", BTN, "پاک‌سازی حافظهٔ مکالمه");
+        clr.type = "button";
+        clr.addEventListener("click", function () {
+          if (V.clearConversationMemory) { V.clearConversationMemory(); toast("حافظهٔ مکالمه پاک شد"); }
+        });
+        content.appendChild(fieldRow("حافظهٔ گفتگو", clr));
+      }
+
+      /* --- تب هوش مصنوعی و اسکن --- */
+      function renderAi() {
+        while (content.firstChild) content.removeChild(content.firstChild);
+        if (!Z) { content.appendChild(h("div", "font-size:13px;color:#6b7280", "ماژول هوش مصنوعی بارگیری نشده است")); return; }
+        var st = Z.getState();
+        var keyRow = h("div", "display:flex;gap:8px;align-items:center;margin:0 0 10px 0");
+        keyRow.appendChild(h("span", "width:104px;flex:none;font-size:12px;color:#6b7280", "کلید API"));
+        keyRow.appendChild(h("span", "flex:1;font-size:13px;color:" + (st.hasKey ? "#059669" : "#dc2626"), st.hasKey ? "ثبت شده (ذخیرهٔ امن — نمایش داده نمی‌شود)" : "ثبت نشده"));
+        var setK = h("button", BTN, st.hasKey ? "تغییر کلید" : "ثبت کلید");
+        setK.type = "button";
+        setK.addEventListener("click", function () {
+          var k = window.prompt("کلید API هوش مصنوعی را وارد کنید (Gemini):", "");
+          if (k && k.trim()) {
+            var p = null;
+            try { p = Z.setKey(k.trim()); } catch (e) { p = null; }
+            Promise.resolve(p).then(function () { renderAi(); toast("کلید ذخیره شد"); }).catch(function () { toast("ذخیرهٔ کلید ناموفق بود"); });
+          }
+        });
+        keyRow.appendChild(setK);
+        if (st.hasKey) {
+          var delK = h("button", BTN, "حذف");
+          delK.type = "button";
+          delK.addEventListener("click", function () {
+            var p = null;
+            try { p = Z.clearKey(); } catch (e) { p = null; }
+            Promise.resolve(p).then(function () { renderAi(); toast("کلید حذف شد"); }).catch(function () {});
+          });
+          keyRow.appendChild(delK);
+        }
+        content.appendChild(keyRow);
+
+        var modeSel = sel([["DIRECT", "اتصال مستقیم"], ["PROXY", "از طریق پروکسی"]], st.mode || "DIRECT");
+        modeSel.addEventListener("change", function () { Z.setMode(modeSel.value); toast("حالت اتصال ذخیره شد"); });
+        content.appendChild(fieldRow("حالت اتصال", modeSel));
+        var px = inp(st.proxyUrl || "", "آدرس پروکسی");
+        px.dir = "ltr";
+        px.addEventListener("change", function () { Z.setProxyUrl(px.value.trim()); toast("آدرس پروکسی ذخیره شد"); });
+        content.appendChild(fieldRow("پروکسی", px));
+
+        var modelSel = sel((st.list || []).map(function (m) { return [m.id, m.id]; }), st.model, INP + ";direction:ltr;text-align:left");
+        modelSel.addEventListener("change", function () { Z.setSelectedModel(modelSel.value); toast("مدل ذخیره شد"); });
+        content.appendChild(fieldRow("مدل", modelSel));
+        var btnRow = h("div", "display:flex;gap:8px;margin:0 0 10px 0");
+        var refM = h("button", BTN, "بروزرسانی فهرست مدل‌ها");
+        refM.type = "button";
+        refM.addEventListener("click", function () {
+          refM.disabled = true;
+          var p = null;
+          try { p = Z.refreshAvailableModelsFromApi(); } catch (e) { p = null; }
+          Promise.resolve(p).then(function () { refM.disabled = false; renderAi(); }).catch(function () { refM.disabled = false; renderAi(); });
+        });
+        var testBtn = h("button", BTN_P, "تست ارتباط");
+        testBtn.type = "button";
+        var testLine = h("div", "font-size:12px;color:#6b7280;margin:0 0 10px 0", st.test && st.test.status ? ("آخرین تست: " + (st.test.message || st.test.status) + (st.test.latencyMs ? (" — " + st.test.latencyMs + "ms") : "")) : "تست انجام نشده");
+        testBtn.addEventListener("click", function () {
+          testBtn.disabled = true;
+          testLine.textContent = "در حال تست…";
+          var p = null;
+          try { p = Z.testConnection(st.model); } catch (e) { p = null; }
+          Promise.resolve(p).then(function (r) {
+            testBtn.disabled = false;
+            testLine.textContent = (r && r.ok) ? ("ارتباط موفق — مدل " + st.model + (r.latencyMs ? (" — " + r.latencyMs + "ms") : "")) : ("ارتباط ناموفق: " + ((r && r.message) || "نامشخص"));
+          }).catch(function (e) {
+            testBtn.disabled = false;
+            testLine.textContent = "ارتباط ناموفق: " + ((e && e.message) || "نامشخص");
+          });
+        });
+        btnRow.appendChild(refM);
+        btnRow.appendChild(testBtn);
+        content.appendChild(btnRow);
+        content.appendChild(testLine);
+
+        var adv = h("button", BTN, "تنظیمات پیشرفتهٔ موتور اسکن");
+        adv.type = "button";
+        adv.addEventListener("click", function () {
+          if (typeof window.zenOpenScanEngineSettings === "function") { closeSheet(); window.zenOpenScanEngineSettings(); }
+          else toast("موتور اسکن بارگیری نشده است");
+        });
+        content.appendChild(adv);
+      }
+
+      function render(key) {
+        markActive(key);
+        if (key === "general") renderGeneral();
+        else if (key === "voice") renderVoice();
+        else renderAi();
+      }
+      var start = "general";
+      for (var i = 0; i < TABS.length; i++) if (TABS[i][0] === startTab) start = startTab;
+      render(start);
+    }, { wide: true });
+  };
 })();

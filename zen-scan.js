@@ -3144,6 +3144,9 @@
   window.zenOpenScanner = openScanner;
   window.zenCloseScanner = closeScanner;
   window.zenOpenAiSettings = openAiSheet;
+  /* نام‌گذاری کامل شیت موتور اسکن — پنجرهٔ یکپارچهٔ تنظیمات (تب هوش مصنوعی و اسکن)
+     از این مسیر برای «تنظیمات پیشرفتهٔ موتور» استفاده می‌کند */
+  window.zenOpenScanEngineSettings = openAiSheet;
   window.zenBuildAiPanel = buildAiPanel;
   window.zenBuildSalesPanel = buildSalesPanel;
   /* ابزار تست/اشکال‌زدایی */

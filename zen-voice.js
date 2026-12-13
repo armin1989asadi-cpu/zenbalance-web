@@ -70,9 +70,9 @@
   /* محدودهٔ مجاز — فهرست ابزارهای مجاز به تفکیک محدوده */
   var SCOPE_RULES = {
     ALL: null, /* همه */
-    READ_ONLY: ["search_inventory_and_parties", "get_stock_and_price_report", "get_financial_report", "get_today_jalali_info"],
-    INVOICES_ONLY: ["search_inventory_and_parties", "get_stock_and_price_report", "get_financial_report", "get_today_jalali_info", "create_invoice_draft_or_commit", "create_product", "create_person"],
-    STORE_PRICE_ONLY: ["search_inventory_and_parties", "get_stock_and_price_report", "get_today_jalali_info", "update_product_price", "create_stock_movement", "create_product"]
+    READ_ONLY: ["search_inventory_and_parties", "get_stock_and_price_report", "get_financial_report", "get_today_jalali_info", "list_open_invoices"],
+    INVOICES_ONLY: ["search_inventory_and_parties", "get_stock_and_price_report", "get_financial_report", "get_today_jalali_info", "list_open_invoices", "create_invoice_draft_or_commit", "create_product", "create_person"],
+    STORE_PRICE_ONLY: ["search_inventory_and_parties", "get_stock_and_price_report", "get_today_jalali_info", "list_open_invoices", "update_product_price", "create_stock_movement", "create_product"]
   };
   PURE.SCOPE_RULES = SCOPE_RULES;
 
@@ -130,6 +130,46 @@
   };
   /* فقط برای تست واحد — بارگذاری دوبارهٔ تنظیمات از مخزن */
   V._reloadSettings = function () { return clone(loadSettings()); };
+
+  /* ============================================================
+     §1-ب  ZenPrefs — تنظیمات کسب‌وکار (مستقل از تنظیمات صوتی)
+     sellWithoutStock: اجازهٔ فروش کالای بدون موجودی (پیش‌فرض: بله = رفتار فعلی)
+        وقتی خاموش باشد، فروش فقط تا مقدار موجودی هر کالا مجاز است.
+     autoStoreDocs: سند ورود/خروج انبار به‌صورت خودکار پس از ثبت
+        فاکتور خرید/فروش (پیش‌فرض: خاموش = دستی)
+     ============================================================ */
+  var PREFS_LS_KEY = "zen.prefs.v1";
+  var prefs = null;
+
+  PURE.validatePrefs = function (p) {
+    var out = {};
+    p = p || {};
+    out.sellWithoutStock = (p.sellWithoutStock === false) ? false : true;
+    out.autoStoreDocs = (p.autoStoreDocs === true) ? true : false;
+    return out;
+  };
+
+  function loadPrefs() {
+    var raw = lsGet(PREFS_LS_KEY);
+    var parsed = null;
+    if (raw) { try { parsed = JSON.parse(raw); } catch (e) { parsed = null; } }
+    prefs = PURE.validatePrefs(parsed ? parsed : {});
+    return prefs;
+  }
+  V.getPrefs = function () { if (!prefs) loadPrefs(); return clone(prefs); };
+  V.updatePrefs = function (patch) {
+    if (!prefs) loadPrefs();
+    prefs = PURE.validatePrefs(Object.assign({}, prefs, patch || {}));
+    lsSet(PREFS_LS_KEY, JSON.stringify(prefs));
+    fire({ type: "prefsChanged", prefs: clone(prefs) });
+    return clone(prefs);
+  };
+  /* برچسب‌ها برای پنجرهٔ تنظیمات یکپارچه */
+  V.PREFS_LABELS = {
+    sellWithoutStock: "اجازهٔ فروش کالای فاقد موجودی (رفتار فعلی)",
+    sellWithoutStockOff: "فروش فقط بر اساس موجودی هر کالا مجاز است",
+    autoStoreDocs: "سند ورود/خروج انبار به‌صورت خودکار پس از ثبت فاکتور خرید/فروش"
+  };
 
   function toolAllowed(name) {
     if (!settings) loadSettings();
@@ -514,17 +554,30 @@
     },
     {
       name: "create_stock_movement",
-      description: "ثبت سند انبار: ورود کالا (ENTER)، خروج/تعدیل کالا (EXIT)، برگشت ورود (ENTER_BACK) یا برگشت خروج (EXIT_BACK) برای یک کالای مشخص با مقدار و توضیح.",
+      description: "ثبت سند انبار: ورود کالا (ENTER)، خروج/تعدیل کالا (EXIT)، برگشت ورود (ENTER_BACK) یا برگشت خروج (EXIT_BACK). دو روش: ۱) با کالای مشخص (productId+count)؛ ۲) بر اساس یک فاکتور ثبت‌شده (invoiceId یا invoiceNumber) — در این حالت ردیف‌ها، طرف‌حساب و توضیح سند از خود فاکتور پر می‌شود و سند بر اساس مدرک ثبت می‌شود.",
       parameters: {
         type: "OBJECT",
         properties: {
           kind: { type: "STRING", description: "نوع سند انبار", enum: ["ENTER", "EXIT", "ENTER_BACK", "EXIT_BACK"] },
-          productId: { type: "STRING", description: "شناسهٔ دقیق کالا" },
-          count: { type: "NUMBER", description: "مقدار (عدد مثبت)" },
+          productId: { type: "STRING", description: "شناسهٔ دقیق کالا (وقتی فاکتور داده نمی‌شود الزامی است)" },
+          count: { type: "NUMBER", description: "مقدار (عدد مثبت) — فقط در حالت بدون فاکتور" },
+          invoiceId: { type: "STRING", description: "شناسهٔ (id) فاکتور مبنا — ردیف‌های سند از فاکتور پر می‌شود" },
+          invoiceNumber: { type: "STRING", description: "شمارهٔ فاکتور مبنا (جایگزین id)" },
           storeId: { type: "STRING", description: "شناسهٔ انبار — اگر خالی باشد انبار پیش‌فرض استفاده می‌شود" },
           desc: { type: "STRING", description: "توضیح سند" }
         },
-        required: ["kind", "productId", "count"]
+        required: ["kind"]
+      }
+    },
+    {
+      name: "list_open_invoices",
+      description: "فهرست فاکتورهای ثبت‌شدهٔ یک نوع (فروش/خرید/برگشتی) برای انتخاب فاکتور مبنای سند انبار — شناسه (id) و شمارهٔ هر فاکتور را برای create_stock_movement برگردان.",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          kind: { type: "STRING", description: "نوع فاکتور", enum: ["SELL", "BUY", "SELL_BACK", "BUY_BACK"] }
+        },
+        required: ["kind"]
       }
     },
     {
@@ -775,6 +828,81 @@
     });
   }
 
+  /* نقشهٔ موجودی فعلی همهٔ کالاها از گزارش موجودی — برای گیت «فروش بدون موجودی»
+     اگر گزارش در دسترس نبود null برمی‌گردد (مانع ثبت نمی‌شود) */
+  function fetchInventoryAmounts() {
+    return apiFetch("GET", "/api/reports/inventory").then(function (r) {
+      if (!r.ok || !(r.json && isArr(r.json.rows))) return null;
+      var map = {};
+      r.json.rows.forEach(function (row) {
+        map[String(row.id)] = (row.amount == null ? null : Number(row.amount));
+      });
+      return map;
+    }).catch(function () { return null; });
+  }
+
+  /* گیت موجودی — فقط برای فاکتورهای خروجی (فروش/برگشت از فروش) وقتی مجاز نیست */
+  function stockGateFor(d) {
+    var p = V.getPrefs();
+    if (p.sellWithoutStock) return Promise.resolve(null);
+    var k = String(d.kind || "");
+    if (k !== "SELL" && k !== "SELL_BACK") return Promise.resolve(null);
+    return fetchInventoryAmounts().then(function (map) {
+      if (!map) return null; /* گزارش در دسترس نبود — مانع نشو */
+      var problems = [];
+      var items = isArr(d.items) ? d.items : [];
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i] || {};
+        var have = map[String(it.productId)];
+        if (have == null) continue; /* موجودی نامعلوم */
+        var want = PURE.normalizeNumericArg(it.count) || 0;
+        if (want > have) problems.push({ title: String(it.title || it.productId), want: want, have: have });
+      }
+      return problems.length ? problems : null;
+    });
+  }
+
+  /* فهرست فاکتورهای ثبت‌شدهٔ یک نوع — برای انتخاب فاکتور مبنا در سند انبار */
+  function fetchInvoicesByKind(kind) {
+    return apiFetch("GET", "/api/invoices?kind=" + encodeURIComponent(kind)).then(function (r) {
+      if (!r.ok) return { ok: false, message: errMsg(r, "فهرست فاکتورها در دسترس نیست") };
+      return { ok: true, rows: isArr(r.json.rows) ? r.json.rows : [] };
+    });
+  }
+
+  /* سند انبار خودکار متناظر با فاکتور تازه‌ثبت‌شده (وقتی autoStoreDocs فعال است) */
+  var AUTO_DOC_KIND = { SELL: "EXIT", BUY: "ENTER", SELL_BACK: "ENTER_BACK", BUY_BACK: "EXIT_BACK" };
+  var DOC_KIND_LABELS = { ENTER: "ورود کالا", EXIT: "خروج کالا", ENTER_BACK: "برگشت ورود", EXIT_BACK: "برگشت خروج" };
+  function autoStoreDocForInvoice(d, inv, rows, res) {
+    var dk = AUTO_DOC_KIND[String(d.kind)];
+    if (!dk) return Promise.resolve(res);
+    return fetchDefaultStore().then(function (st) {
+      if (!st.ok) {
+        res.autoDoc = { ok: false, message: st.message };
+        res.summary += " — سند انبار خودکار ساخته نشد: " + st.message;
+        return res;
+      }
+      return apiFetch("POST", "/api/store-docs", {
+        kind: dk,
+        personId: d.personId || null,
+        date: String(d.date || ""),
+        storeId: st.id,
+        desc: "سند خودکار بر اساس فاکتور شماره " + (inv && inv.number != null ? inv.number : "—") + (inv && inv.id ? (" (#" + inv.id + ")") : ""),
+        items: rows.map(function (v) { return { productId: v.productId, count: v.count, text: String(v.title || "") }; })
+      }).then(function (r2) {
+        if (!r2.ok) {
+          res.autoDoc = { ok: false, message: errMsg(r2) };
+          res.summary += " — سند انبار خودکار ناموفق: " + errMsg(r2);
+          return res;
+        }
+        var doc = (r2.json && (r2.json.doc || r2.json.row)) || {};
+        res.autoDoc = { ok: true, kind: dk, kindLabel: DOC_KIND_LABELS[dk], number: doc.number != null ? doc.number : null, id: doc.id || null };
+        res.summary += " — سند انبار متناظر (" + DOC_KIND_LABELS[dk] + " بر اساس فاکتور شماره " + (inv && inv.number != null ? inv.number : "—") + ") خودکار ثبت شد";
+        return res;
+      });
+    });
+  }
+
   function fmtPrice(n) {
     var v = Number(n) || 0;
     return v.toString().replace(/\B(?=(\d{3})+(?!\d))/g, "٬");
@@ -796,6 +924,21 @@
       return draft;
     },
     get: function (id) { return Pending.map[id] || null; },
+    /* ویرایش دستی پیش‌نویس — دادهٔ جدید اعمال، نمایش بازسازی و رویداد صادر می‌شود */
+    update: function (id, patch) {
+      var d = Pending.map[id];
+      if (!d) return { ok: false, message: "پیش‌نویس یافت نشد" };
+      if (patch && patch.data) {
+        if (!d.data) d.data = {};
+        var merged = Object.assign({}, d.data, patch.data);
+        if (isArr(patch.data.items)) merged.items = clone(patch.data.items);
+        if (isArr(patch.data.fields)) merged.fields = clone(patch.data.fields);
+        d.data = merged;
+      }
+      if (typeof d.refresh === "function") { try { d.refresh(d); } catch (e) {} }
+      fire({ type: "pending", draft: publicDraft(d) });
+      return { ok: true, draft: publicDraft(d) };
+    },
     confirm: function (id) {
       var d = Pending.map[id];
       if (!d) return Promise.resolve({ ok: false, message: "این پیش‌نویس قبلاً ثبت یا لغو شده است" });
@@ -819,12 +962,13 @@
   V.Pending = {
     confirm: Pending.confirm,
     cancel: Pending.cancel,
-    get: Pending.get,
+    get: function (id) { var d = Pending.get(id); return d ? publicDraft(d) : null; },
+    update: Pending.update,
     activeCount: Pending.activeCount
   };
 
   function publicDraft(d) {
-    return { id: d.id, kind: d.kind, title: d.title, summary: d.summary, lines: clone(d.lines || []), totals: clone(d.totals || null), createdAt: d.createdAt };
+    return { id: d.id, kind: d.kind, title: d.title, summary: d.summary, lines: clone(d.lines || []), totals: clone(d.totals || null), createdAt: d.createdAt, data: clone(d.data || null) };
   }
 
   /* رویدادهای داخلی برای رابط کاربری */
@@ -1058,32 +1202,49 @@
         if (!p.ok) return { ok: false, message: p.message };
         var row = p.row;
         var oldPrice = Number(row[field]) || 0;
-        function execute() {
-          var body = { id: pid };
-          body[field] = newPrice;
+        var data = { productId: pid, productName: row.name, priceType: ptype, newPrice: newPrice };
+        function refresh(dft) {
+          var d = dft.data || data;
+          var np = PURE.normalizeNumericArg(d.newPrice);
+          dft.title = "تغییر قیمت " + (d.priceType === "BUY" ? "خرید" : "فروش");
+          dft.lines = [
+            { label: "کالا", value: String(d.productName || d.productId) },
+            { label: "قیمت جدید", value: fmtPrice(np == null ? 0 : np) + " تومان" }
+          ];
+          dft.summary = "پیش‌نویس تغییر قیمت " + (d.priceType === "BUY" ? "خرید" : "فروش") + " «" + (d.productName || d.productId) + "» به " + fmtPrice(np == null ? 0 : np) + " تومان";
+        }
+        function runCommit(d) {
+          var np = PURE.normalizeNumericArg(d.newPrice);
+          if (np == null || np <= 0) return Promise.resolve({ ok: false, message: "قیمت جدید نامعتبر است" });
+          var fld = d.priceType === "BUY" ? "buyPrice" : "sellPrice";
+          var body = { id: d.productId };
+          body[fld] = np;
           return apiFetch("PUT", "/api/crud/product", body).then(function (r) {
             if (!r.ok) return { ok: false, message: errMsg(r) };
-            return { ok: true, committed: true, action: "price", product: row.name, priceType: fieldLabel, oldPrice: oldPrice, newPrice: newPrice, summary: "قیمت " + fieldLabel + " «" + row.name + "» از " + fmtPrice(oldPrice) + " به " + fmtPrice(newPrice) + " تومان تغییر کرد" };
+            return { ok: true, committed: true, action: "price", product: d.productName, priceType: d.priceType === "BUY" ? "خرید" : "فروش", oldPrice: oldPrice, newPrice: np, summary: "قیمت " + (d.priceType === "BUY" ? "خرید" : "فروش") + " «" + d.productName + "» به " + fmtPrice(np) + " تومان تغییر کرد" };
           });
         }
-        var details = {
-          ok: true, preview: true, action: "price", productId: pid,
-          product: row.name, priceType: fieldLabel, oldPrice: oldPrice, newPrice: newPrice,
-          summary: "تغییر قیمت " + fieldLabel + " «" + row.name + "»: " + fmtPrice(oldPrice) + " ← " + fmtPrice(newPrice) + " تومان"
-        };
-        return finishMutating("price", details, {
+        var draft = {
           title: "تغییر قیمت " + fieldLabel,
           lines: [
             { label: "کالا", value: row.name },
             { label: "قیمت قبلی " + fieldLabel, value: fmtPrice(oldPrice) + " تومان" },
             { label: "قیمت جدید " + fieldLabel, value: fmtPrice(newPrice) + " تومان" }
           ],
-          execute: execute
-        });
+          data: data,
+          refresh: refresh,
+          execute: function () { return runCommit(draft.data); }
+        };
+        var details = {
+          ok: true, preview: true, action: "price", productId: pid,
+          product: row.name, priceType: fieldLabel, oldPrice: oldPrice, newPrice: newPrice,
+          summary: "تغییر قیمت " + fieldLabel + " «" + row.name + "»: " + fmtPrice(oldPrice) + " ← " + fmtPrice(newPrice) + " تومان"
+        };
+        return finishMutating("price", details, draft);
       });
     },
 
-    /* ---------- سند انبار (تغییردهنده) ---------- */
+    /* ---------- سند انبار (تغییردهنده) — با کالای مشخص یا بر اساس فاکتور مبنا ---------- */
     create_stock_movement: function (args) {
       args = args || {};
       var kind = String(args.kind || "").toUpperCase();
@@ -1092,40 +1253,172 @@
       var pid = String(args.productId || "");
       var count = PURE.normalizeNumericArg(args.count);
       var desc = String(args.desc || "").trim();
-      if (!pid) return Promise.resolve({ ok: false, message: "شناسهٔ کالا داده نشد — ابتدا کالا را جستجو کن" });
-      if (count == null || count <= 0) return Promise.resolve({ ok: false, message: "مقدار نامعتبر است: " + String(args.count) });
-      return Promise.all([fetchProductById(pid), (args.storeId ? Promise.resolve({ ok: true, id: String(args.storeId), name: "" }) : fetchDefaultStore())]).then(function (rs) {
-        var p = rs[0], st = rs[1];
-        if (!p.ok) return { ok: false, message: p.message };
+      var invId = String(args.invoiceId || "").trim();
+      var invNumber = String(args.invoiceNumber || "").trim();
+      var stArg = String(args.storeId || "").trim();
+
+      /* فاکتور مبنا — نوع فاکتور متناظر با جهت سند انبار */
+      var INVOICE_KIND_FOR_DOC = { ENTER: "BUY", EXIT: "SELL", ENTER_BACK: "BUY_BACK", EXIT_BACK: "SELL_BACK" };
+      function fetchBasisInvoice() {
+        if (!invId && !invNumber) return Promise.resolve({ ok: true, invoice: null });
+        var ik = INVOICE_KIND_FOR_DOC[kind];
+        return fetchInvoicesByKind(ik).then(function (r) {
+          if (!r.ok) return r;
+          var rows = r.rows, found = null;
+          for (var i = 0; i < rows.length; i++) {
+            var row = rows[i] || {};
+            if (invId && String(row.id) === invId) { found = row; break; }
+            if (!found && invNumber && String(row.number) === invNumber) found = row;
+          }
+          if (!found) return { ok: false, message: "فاکتور با این " + (invId ? "شناسه" : "شماره") + " در فاکتورهای «" + ik + "» یافت نشد — ابتدا با list_open_invoices فاکتور را پیدا کن" };
+          return { ok: true, invoice: found };
+        });
+      }
+
+      return Promise.all([
+        fetchBasisInvoice(),
+        (stArg ? Promise.resolve({ ok: true, id: stArg, name: "" }) : fetchDefaultStore())
+      ]).then(function (rs) {
+        var inv = rs[0], st = rs[1];
+        if (!inv.ok) return { ok: false, message: inv.message };
         if (!st.ok) return { ok: false, message: st.message };
+        var basis = inv.invoice;
         var today = PURE.todayJalaliInfo().date;
-        function execute() {
-          return apiFetch("POST", "/api/store-docs", {
-            kind: kind, personId: null, date: today, storeId: st.id,
-            desc: desc || ("سند صوتی " + kindLabels[kind]),
-            items: [{ productId: pid, count: count, text: desc || "" }]
-          }).then(function (r) {
-            if (!r.ok) return { ok: false, message: errMsg(r) };
-            var doc = r.json.doc || r.json.row || {};
-            return { ok: true, committed: true, action: "store", kind: kind, kindLabel: kindLabels[kind], product: p.row.name, count: count, date: today, store: st.name || st.id, docNumber: doc.number || null, summary: "سند " + kindLabels[kind] + " «" + p.row.name + "» به مقدار " + count + " در تاریخ " + today + " ثبت شد" };
+
+        /* ردیف‌های سند: از فاکتور مبنا یا از کالای مشخص */
+        var items = [];
+        if (basis) {
+          var bItems = isArr(basis.items) ? basis.items : [];
+          if (!bItems.length) return { ok: false, message: "فاکتور مبنا ردیفی ندارد" };
+          items = bItems.map(function (b) {
+            return { productId: String(b.productId || b.id || ""), title: String(b.title || b.text || b.productId || ""), count: PURE.normalizeNumericArg(b.count) };
+          });
+        } else {
+          if (!pid) return Promise.resolve({ ok: false, message: "شناسهٔ کالا داده نشد — ابتدا کالا را جستجو کن یا فاکتور مبنا را انتخاب کن" });
+          if (count == null || count <= 0) return Promise.resolve({ ok: false, message: "مقدار نامعتبر است: " + String(args.count) });
+          items = [{ productId: pid, title: "", count: count }];
+        }
+
+        var data = {
+          kind: kind, kindLabel: kindLabels[kind],
+          items: items,
+          personId: basis ? String(basis.personId || "") : null,
+          storeId: st.id, storeName: st.name || "",
+          date: today,
+          desc: desc || (basis ? ("سند انبار بر اساس فاکتور شماره " + (basis.number != null ? basis.number : "—")) : ("سند صوتی " + kindLabels[kind])),
+          invoiceId: basis ? String(basis.id || "") : "",
+          invoiceNumber: basis && basis.number != null ? String(basis.number) : ""
+        };
+
+        /* اگر عنوان ردیف‌ها خالی است (فقط productId از فاکتور)، نام کالا را بگیر */
+        function fillTitles(i) {
+          if (i >= items.length) return Promise.resolve(null);
+          if (String(items[i].title || "").trim() && items[i].count != null && items[i].count > 0) return fillTitles(i + 1);
+          return fetchProductById(String(items[i].productId || "")).then(function (p) {
+            if (p.ok && p.row && p.row.name && !String(items[i].title || "").trim()) items[i].title = p.row.name;
+            if (items[i].count == null || items[i].count <= 0) items[i].count = 1;
+            return fillTitles(i + 1);
           });
         }
-        var details = {
-          ok: true, preview: true, action: "store", productId: pid, kindLabel: kindLabels[kind],
-          product: p.row.name, count: count, date: today, store: st.name || st.id,
-          summary: "پیش‌نویس سند " + kindLabels[kind] + " «" + p.row.name + "» به مقدار " + count + " در " + (st.name || "انبار پیش‌فرض")
-        };
-        return finishMutating("store", details, {
-          title: "سند " + kindLabels[kind],
-          lines: [
-            { label: "کالا", value: p.row.name },
-            { label: "مقدار", value: String(count) },
-            { label: "انبار", value: st.name || "پیش‌فرض" },
-            { label: "تاریخ", value: today },
-            { label: "توضیح", value: desc || "—" }
-          ],
-          execute: execute
+
+        function runCommit(d) {
+          if (!isArr(d.items) || !d.items.length) return Promise.resolve({ ok: false, message: "حداقل یک ردیف کالا لازم است" });
+          for (var i = 0; i < d.items.length; i++) {
+            var it = d.items[i] || {};
+            if (!String(it.productId || "")) return Promise.resolve({ ok: false, message: "ردیف " + (i + 1) + ": شناسهٔ کالا نامعتبر است" });
+            var cnt = PURE.normalizeNumericArg(it.count);
+            if (cnt == null || cnt <= 0) return Promise.resolve({ ok: false, message: "ردیف " + (i + 1) + ": تعداد نامعتبر است" });
+          }
+          var first = d.items[0];
+          var totalQty = 0;
+          d.items.forEach(function (x) { totalQty += (PURE.normalizeNumericArg(x.count) || 0); });
+          return apiFetch("POST", "/api/store-docs", {
+            kind: d.kind,
+            personId: d.personId || null,
+            date: String(d.date || today),
+            storeId: d.storeId,
+            desc: String(d.desc || "") + (d.invoiceNumber ? (" — بر اساس فاکتور شماره " + d.invoiceNumber + (d.invoiceId ? (" (#" + d.invoiceId + ")") : "")) : ""),
+            items: d.items.map(function (v) { return { productId: String(v.productId), count: PURE.normalizeNumericArg(v.count), text: String(v.title || "") }; })
+          }).then(function (r) {
+            if (!r.ok) return { ok: false, message: errMsg(r) };
+            var doc = (r.json && (r.json.doc || r.json.row)) || {};
+            var productLabel = String(first.title || first.productId);
+            if (d.items.length > 1) productLabel += " +" + (d.items.length - 1) + " ردیف دیگر";
+            return {
+              ok: true, committed: true, action: "store", kind: d.kind, kindLabel: d.kindLabel || kindLabels[d.kind],
+              product: productLabel, count: d.items.length > 1 ? totalQty : (PURE.normalizeNumericArg(first.count) || 0),
+              itemsCount: d.items.length,
+              date: d.date, store: d.storeName || d.storeId, docNumber: doc.number || null,
+              invoiceRef: d.invoiceNumber ? ("فاکتور شماره " + d.invoiceNumber) : "",
+              summary: "سند " + (d.kindLabel || kindLabels[d.kind]) + (d.invoiceNumber ? (" بر اساس فاکتور شماره " + d.invoiceNumber) : "") + " با " + d.items.length + " ردیف در تاریخ " + d.date + " ثبت شد"
+            };
+          });
+        }
+
+        function refresh(dft) {
+          var d = dft.data || data;
+          var its = isArr(d.items) ? d.items : [];
+          dft.title = "سند " + (d.kindLabel || kindLabels[d.kind]) + (d.invoiceNumber ? (" — فاکتور " + d.invoiceNumber) : "");
+          dft.lines = its.map(function (it, idx) {
+            return { label: "ردیف " + (idx + 1), value: String(it.title || it.productId) + " — مقدار " + (PURE.normalizeNumericArg(it.count) || 0) };
+          }).concat([
+            { label: "فاکتور مبنا", value: d.invoiceNumber ? ("شماره " + d.invoiceNumber) : "—" },
+            { label: "انبار", value: d.storeName || d.storeId || "پیش‌فرض" },
+            { label: "تاریخ", value: String(d.date || today) },
+            { label: "توضیح", value: String(d.desc || "—") }
+          ]);
+          dft.summary = "پیش‌نویس سند " + (d.kindLabel || kindLabels[d.kind]) + (d.invoiceNumber ? (" بر اساس فاکتور شماره " + d.invoiceNumber) : "") + " با " + its.length + " ردیف";
+        }
+
+        return fillTitles(0).then(function (err) {
+          if (err) return err;
+          var draft = {
+            title: "سند " + kindLabels[kind] + (data.invoiceNumber ? (" — فاکتور " + data.invoiceNumber) : ""),
+            lines: [],
+            data: data,
+            refresh: refresh,
+            execute: function () { return runCommit(draft.data); }
+          };
+          refresh(draft);
+          var details = {
+            ok: true, preview: true, action: "store",
+            kindLabel: kindLabels[kind], product: String(data.items[0].title || data.items[0].productId),
+            count: data.items.length > 1 ? ("+" + data.items.length + " ردیف") : data.items[0].count,
+            date: data.date, store: data.storeName || data.storeId,
+            invoiceRef: data.invoiceNumber ? ("فاکتور شماره " + data.invoiceNumber) : "",
+            summary: draft.summary
+          };
+          return finishMutating("store", details, draft);
         });
+      });
+    },
+
+    /* ---------- فهرست فاکتورهای ثبت‌شده (فقط خواندن) ---------- */
+    list_open_invoices: function (args) {
+      args = args || {};
+      var KINDS = ["SELL", "BUY", "SELL_BACK", "BUY_BACK"];
+      var kind = String(args.kind || "SELL").toUpperCase();
+      if (KINDS.indexOf(kind) < 0) return Promise.resolve({ ok: false, message: "نوع فاکتور نامعتبر است: " + String(args.kind) });
+      return fetchInvoicesByKind(kind).then(function (r) {
+        if (!r.ok) return { ok: false, message: r.message };
+        var rows = r.rows;
+        var out = rows.slice(0, 20).map(function (v) {
+          v = v || {};
+          return {
+            id: String(v.id || ""), number: v.number != null ? v.number : null,
+            date: String(v.date || ""), personId: String(v.personId || ""),
+            total: Number(v.total) || 0,
+            itemsCount: isArr(v.items) ? v.items.length : 0,
+            items: isArr(v.items) ? v.items.slice(0, 30).map(function (b) {
+              b = b || {};
+              return { productId: String(b.productId || b.id || ""), title: String(b.title || b.text || b.productId || ""), count: PURE.normalizeNumericArg(b.count) };
+            }) : []
+          };
+        });
+        return {
+          ok: true, kind: kind, count: rows.length, invoices: capList(out),
+          summary: "فاکتورهای " + kind + ": " + rows.length + " مورد" + (out.length ? (" — اولین مورد: شماره " + (out[0].number != null ? out[0].number : "—") + " (id: " + out[0].id + ")") : "")
+        };
       });
     },
 
@@ -1179,46 +1472,115 @@
         var person = pr.row;
         return validateItem(0).then(function (err) {
           if (err) return { ok: false, message: err.error };
-          var totals = PURE.computeInvoiceTotals(validated, invDiscount);
           var today = PURE.todayJalaliInfo();
-          function execute() {
-            return apiFetch("POST", "/api/invoices", {
-              kind: kind, personId: personId, date: today.date, discount: invDiscount,
-              payType: payType, desc: desc || ("ثبت صوتی فاکتور " + kindLabel),
-              items: validated.map(function (v) {
-                return { productId: v.productId, title: v.title, count: v.count, unitPrice: v.unitPrice, discount: v.discount, tax: v.tax, text: "" };
-              })
-            }).then(function (r) {
-              if (!r.ok) return { ok: false, message: errMsg(r) };
-              var inv = r.json.invoice || {};
-              return {
-                ok: true, committed: true, action: "invoice", kind: kind, kindLabel: kindLabel,
-                person: person.name, itemsCount: validated.length, total: totals.total,
-                invoiceNumber: inv.number || null, invoiceId: inv.id || null, date: today.date, payType: payType,
-                summary: "فاکتور " + kindLabel + " شماره " + (inv.number || "—") + " برای «" + person.name + "» با جمع کل " + fmtPrice(totals.total) + " تومان ثبت شد"
-              };
+
+          /* دادهٔ ویرایش‌پذیر پیش‌نویس — execute و refresh از همین می‌خوانند؛
+             ویرایش دستی در پنجرهٔ پیش‌نویس همین داده را تغییر می‌دهد */
+          var data = {
+            kind: kind, kindLabel: kindLabel,
+            personId: personId, personName: person.name,
+            date: today.date,
+            payType: payType,
+            desc: desc || ("ثبت صوتی فاکتور " + kindLabel),
+            discount: invDiscount,
+            items: validated.map(function (v) {
+              return { productId: v.productId, title: v.title, count: v.count, unitPrice: v.unitPrice, discount: v.discount, tax: v.tax };
+            })
+          };
+
+          function runCommit(d) {
+            /* اعتبارسنجی مجدد همهٔ ردیف‌ها از دادهٔ (احتمالاً ویرایش‌شدهٔ) پیش‌نویس */
+            if (!isArr(d.items) || !d.items.length) return Promise.resolve({ ok: false, message: "حداقل یک ردیف کالا لازم است" });
+            var rows = [];
+            for (var i = 0; i < d.items.length; i++) {
+              var it = d.items[i] || {};
+              var pid = String(it.productId || "");
+              var cnt = PURE.normalizeNumericArg(it.count);
+              var pr = PURE.normalizeNumericArg(it.unitPrice);
+              if (!pid) return Promise.resolve({ ok: false, message: "ردیف " + (i + 1) + ": شناسهٔ کالا نامعتبر است" });
+              if (cnt == null || cnt <= 0) return Promise.resolve({ ok: false, message: "ردیف " + (i + 1) + ": تعداد نامعتبر است" });
+              if (pr == null || pr <= 0) return Promise.resolve({ ok: false, message: "ردیف " + (i + 1) + ": قیمت واحد نامعتبر است" });
+              var tax = PURE.normalizeNumericArg(it.tax);
+              tax = (tax == null || tax < 0 || tax > 100) ? 0 : tax;
+              rows.push({ productId: pid, title: String(it.title || "کالا"), count: cnt, unitPrice: pr, discount: PURE.normalizeNumericArg(it.discount) || 0, tax: tax });
+            }
+            var disc = PURE.normalizeNumericArg(d.discount) || 0;
+            var pay = ["نقدی", "نسیه", "کارت"].indexOf(String(d.payType || "")) >= 0 ? d.payType : "نقدی";
+            return stockGateFor(d).then(function (problems) {
+              if (problems) {
+                var lines = problems.map(function (x) { return "«" + x.title + "» درخواست " + x.want + " / موجودی " + x.have; }).join(" — ");
+                return { ok: false, stockBlocked: true, message: "اجازهٔ فروش بیش از موجودی نیست (" + lines + "). مقدار را کاهش دهید یا در تنظیمات، اجازهٔ فروش بدون موجودی را فعال کنید." };
+              }
+              return apiFetch("POST", "/api/invoices", {
+                kind: d.kind, personId: d.personId, date: String(d.date || today.date), discount: disc,
+                payType: pay, desc: String(d.desc || ""),
+                items: rows.map(function (v) {
+                  return { productId: v.productId, title: v.title, count: v.count, unitPrice: v.unitPrice, discount: v.discount, tax: v.tax, text: "" };
+                })
+              }).then(function (r) {
+                if (!r.ok) return { ok: false, message: errMsg(r) };
+                var inv = (r.json && r.json.invoice) || {};
+                var totals = PURE.computeInvoiceTotals(rows, disc);
+                var res = {
+                  ok: true, committed: true, action: "invoice", kind: d.kind, kindLabel: d.kindLabel || KIND_LABELS[d.kind],
+                  person: d.personName || "", itemsCount: rows.length, total: totals.total,
+                  invoiceNumber: inv.number || null, invoiceId: inv.id || null, date: d.date, payType: pay,
+                  summary: "فاکتور " + (d.kindLabel || KIND_LABELS[d.kind]) + " شماره " + (inv.number || "—") + " برای «" + (d.personName || d.personId) + "» با جمع کل " + fmtPrice(totals.total) + " تومان ثبت شد"
+                };
+                if (!V.getPrefs().autoStoreDocs) return res;
+                return autoStoreDocForInvoice(d, inv, rows, res);
+              });
             });
           }
-          var itemLines = validated.map(function (v, idx) {
-            return { label: "ردیف " + (idx + 1), value: v.title + " — " + v.count + " × " + fmtPrice(v.unitPrice) + (v.discount ? " (تخفیف " + fmtPrice(v.discount) + ")" : "") + " = " + fmtPrice(v.rowTotal) };
-          });
-          var details = {
-            ok: true, preview: true, action: "invoice", kind: kind, kindLabel: kindLabel,
-            person: person.name, itemsCount: validated.length, totals: totals, payType: payType, date: today.date,
-            summary: "پیش‌نویس فاکتور " + kindLabel + " برای «" + person.name + "» با " + validated.length + " ردیف — جمع کل " + fmtPrice(totals.total) + " تومان"
-          };
-          return finishMutating("invoice", details, {
-            title: "فاکتور " + kindLabel + " — " + person.name,
-            lines: itemLines.concat([
-              { label: "تاریخ", value: today.date },
-              { label: "تسویه", value: payType },
+
+          /* بازسازی نمایش کارت پیش‌نویس از دادهٔ ویرایش‌شده */
+          function refresh(dft) {
+            var d = dft.data || data;
+            var rows = (isArr(d.items) ? d.items : []).map(function (it) {
+              var cnt = PURE.normalizeNumericArg(it.count) || 0;
+              var pr = PURE.normalizeNumericArg(it.unitPrice) || 0;
+              var disc = PURE.normalizeNumericArg(it.discount) || 0;
+              return { productId: String(it.productId || ""), title: String(it.title || "کالا"), count: cnt, unitPrice: pr, discount: disc, tax: Number(it.tax) || 0, rowTotal: round0(cnt * pr - disc) };
+            });
+            var disc = PURE.normalizeNumericArg(d.discount) || 0;
+            var totals = PURE.computeInvoiceTotals(rows, disc);
+            dft.totals = totals;
+            dft.title = "فاکتور " + (d.kindLabel || kindLabel) + " — " + (d.personName || d.personId || "");
+            dft.lines = rows.map(function (v, idx) {
+              return { label: "ردیف " + (idx + 1), value: v.title + " — " + v.count + " × " + fmtPrice(v.unitPrice) + (v.discount ? " (تخفیف " + fmtPrice(v.discount) + ")" : "") + " = " + fmtPrice(v.rowTotal) };
+            }).concat([
+              { label: "تاریخ", value: String(d.date || today.date) },
+              { label: "تسویه", value: String(d.payType || payType) },
               { label: "جمع اقلام", value: fmtPrice(totals.sub) + " تومان" },
               { label: "مالیات", value: fmtPrice(totals.taxAmount) + " تومان" },
-              { label: "تخفیف کل", value: fmtPrice(invDiscount) + " تومان" },
+              { label: "تخفیف کل", value: fmtPrice(disc) + " تومان" },
               { label: "جمع کل نهایی", value: fmtPrice(totals.total) + " تومان" }
-            ]),
-            totals: totals,
-            execute: execute
+            ]);
+            dft.summary = "پیش‌نویس فاکتور " + (d.kindLabel || kindLabel) + " برای «" + (d.personName || d.personId) + "» با " + rows.length + " ردیف — جمع کل " + fmtPrice(totals.total) + " تومان";
+          }
+
+          /* گیت موجودی در لحظهٔ ساخت پیش‌نویس (و دوباره در لحظهٔ ثبت) */
+          return stockGateFor(data).then(function (problems) {
+            if (problems) {
+              var lines = problems.map(function (x) { return "«" + x.title + "» درخواست " + x.want + " / موجودی " + x.have; }).join(" — ");
+              return { ok: false, stockBlocked: true, message: "اجازهٔ فروش بیش از موجودی نیست (" + lines + "). مقدار را کاهش دهید یا در تنظیمات، اجازهٔ فروش بدون موجودی را فعال کنید." };
+            }
+            var totals = PURE.computeInvoiceTotals(validated, invDiscount);
+            var draft = {
+              title: "فاکتور " + kindLabel + " — " + person.name,
+              lines: [],
+              totals: totals,
+              data: data,
+              refresh: refresh,
+              execute: function () { return runCommit(draft.data); }
+            };
+            refresh(draft);
+            var details = {
+              ok: true, preview: true, action: "invoice", kind: kind, kindLabel: kindLabel,
+              person: person.name, itemsCount: validated.length, totals: totals, payType: payType, date: today.date,
+              summary: draft.summary
+            };
+            return finishMutating("invoice", details, draft);
           });
         });
       });
@@ -1247,63 +1609,76 @@
       var kindLabel = kind === "product" ? "کالا" : "خدمت";
 
       /* یافتن واحد شمارش؛ اگر نبود ساخته می‌شود */
-      function resolveUnit() {
+      function resolveUnit(unitNameOverride) {
+        var un = String(unitNameOverride || unitName);
         if (kind !== "product") return Promise.resolve({ ok: true, id: null, name: "" });
-        return apiFetch("GET", "/api/crud/unit?q=" + encodeURIComponent(unitName)).then(function (r) {
+        return apiFetch("GET", "/api/crud/unit?q=" + encodeURIComponent(un)).then(function (r) {
           var rows = (r.ok && isArr(r.json.rows)) ? r.json.rows : [];
           for (var i = 0; i < rows.length; i++) {
-            if (PURE.normSearch(rows[i].name) === PURE.normSearch(unitName)) return { ok: true, id: rows[i].id, name: rows[i].name };
+            if (PURE.normSearch(rows[i].name) === PURE.normSearch(un)) return { ok: true, id: rows[i].id, name: rows[i].name };
           }
           if (rows.length) return { ok: true, id: rows[0].id, name: rows[0].name };
-          return apiFetch("POST", "/api/crud/unit", { name: unitName, status: true }).then(function (c) {
+          return apiFetch("POST", "/api/crud/unit", { name: un, status: true }).then(function (c) {
             if (!c.ok || !(c.json && c.json.row)) return { ok: false, message: errMsg(c) || "ساخت واحد شمارش ناموفق بود" };
-            return { ok: true, id: c.json.row.id, name: c.json.row.name || unitName };
+            return { ok: true, id: c.json.row.id, name: c.json.row.name || un };
           });
         });
       }
 
-      function execute() {
-        return resolveUnit().then(function (u) {
+      var data = { kind: kind, name: name, sellPrice: sellPrice, buyPrice: buyPrice, serial: serial, barcode: barcode, minAmount: minAmount, unitName: unitName, desc: desc };
+      function refresh(dft) {
+        var d = dft.data || data;
+        var kl = d.kind === "service" ? "خدمت" : "کالا";
+        dft.title = "ثبت " + kl + " جدید";
+        dft.lines = [
+          { label: "نام", value: String(d.name || "") },
+          { label: "نوع", value: kl },
+          { label: "قیمت فروش", value: fmtPrice(Number(d.sellPrice) || 0) + " تومان" },
+          { label: "قیمت خرید", value: d.kind === "product" ? (fmtPrice(Number(d.buyPrice) || 0) + " تومان") : "—" },
+          { label: "واحد", value: d.kind === "product" ? String(d.unitName || "عدد") : "—" },
+          { label: "کد/بارکد", value: (d.serial || d.barcode) ? (d.serial + (d.barcode ? " / " + d.barcode : "")) : "—" },
+          { label: "توضیح", value: String(d.desc || "—") }
+        ];
+        dft.summary = "پیش‌نویس ثبت " + kl + " جدید «" + (d.name || "") + "»" + (d.kind === "product" ? (" — فروش " + fmtPrice(Number(d.sellPrice) || 0) + " / خرید " + fmtPrice(Number(d.buyPrice) || 0) + " تومان، واحد " + (d.unitName || "عدد")) : (" — قیمت " + fmtPrice(Number(d.sellPrice) || 0) + " تومان"));
+      }
+      function runCommit(d) {
+        if (!String(d.name || "").trim()) return Promise.resolve({ ok: false, message: "نام کالا/خدمت نامعتبر است" });
+        return resolveUnit(d.unitName).then(function (u) {
           if (!u.ok) return { ok: false, message: u.message };
-          var body = { name: name, status: true };
-          if (kind === "product") {
+          var body = { name: String(d.name), status: true };
+          if (d.kind === "product") {
             if (u.id) body.unitId = u.id;
-            body.sellPrice = sellPrice;
-            body.buyPrice = buyPrice;
-            if (serial) body.serial = serial;
-            if (barcode) body.barcode = barcode;
-            if (minAmount != null) body.minAmount = minAmount;
+            body.sellPrice = Number(d.sellPrice) || 0;
+            body.buyPrice = Number(d.buyPrice) || 0;
+            if (d.serial) body.serial = String(d.serial);
+            if (d.barcode) body.barcode = String(d.barcode);
+            if (d.minAmount != null) body.minAmount = PURE.normalizeNumericArg(d.minAmount);
           } else {
-            body.price = sellPrice;
+            body.price = Number(d.sellPrice) || 0;
           }
-          if (desc) body.desc = desc;
-          return apiFetch("POST", kind === "product" ? "/api/crud/product" : "/api/crud/service", body).then(function (r) {
+          if (d.desc) body.desc = String(d.desc);
+          return apiFetch("POST", d.kind === "product" ? "/api/crud/product" : "/api/crud/service", body).then(function (r) {
             if (!r.ok) return { ok: false, message: errMsg(r) };
             var row = (r.json && r.json.row) || {};
-            var extra = kind === "product" ? (" — فروش " + fmtPrice(sellPrice) + " / خرید " + fmtPrice(buyPrice) + " تومان، واحد " + (u.name || unitName)) : (" — قیمت " + fmtPrice(sellPrice) + " تومان");
-            return { ok: true, committed: true, action: "create-product", kind: kind, id: row.id || "", name: row.name || name,
-              summary: kindLabel + " جدید «" + (row.name || name) + "» ثبت شد (شناسه: " + (row.id || "—") + ")" + extra };
+            var extra = d.kind === "product" ? (" — فروش " + fmtPrice(Number(d.sellPrice) || 0) + " / خرید " + fmtPrice(Number(d.buyPrice) || 0) + " تومان، واحد " + (u.name || d.unitName)) : (" — قیمت " + fmtPrice(Number(d.sellPrice) || 0) + " تومان");
+            return { ok: true, committed: true, action: "create-product", kind: d.kind, id: row.id || "", name: row.name || d.name,
+              summary: (d.kind === "service" ? "خدمت" : "کالا") + " جدید «" + (row.name || d.name) + "» ثبت شد (شناسه: " + (row.id || "—") + ")" + extra };
           });
         });
       }
-
+      var draft = {
+        title: "ثبت " + kindLabel + " جدید",
+        lines: [],
+        data: data,
+        refresh: refresh,
+        execute: function () { return runCommit(draft.data); }
+      };
+      refresh(draft);
       var details = {
         ok: true, preview: true, action: "create-product", name: name, kind: kind,
-        summary: "پیش‌نویس ثبت " + kindLabel + " جدید «" + name + "»" + (kind === "product" ? (" — فروش " + fmtPrice(sellPrice) + " / خرید " + fmtPrice(buyPrice) + " تومان، واحد " + unitName) : (" — قیمت " + fmtPrice(sellPrice) + " تومان"))
+        summary: draft.summary
       };
-      return finishMutating("create-product", details, {
-        title: "ثبت " + kindLabel + " جدید",
-        lines: [
-          { label: "نام", value: name },
-          { label: "نوع", value: kindLabel },
-          { label: "قیمت فروش", value: fmtPrice(sellPrice) + " تومان" },
-          { label: "قیمت خرید", value: kind === "product" ? (fmtPrice(buyPrice) + " تومان") : "—" },
-          { label: "واحد", value: kind === "product" ? unitName : "—" },
-          { label: "کد/بارکد", value: (serial || barcode) ? (serial + (barcode ? " / " + barcode : "")) : "—" },
-          { label: "توضیح", value: desc || "—" }
-        ],
-        execute: execute
-      });
+      return finishMutating("create-product", details, draft);
     },
 
     /* ---------- ثبت مشتری/تامین‌کنندهٔ جدید (تغییردهنده) ---------- */
@@ -1318,36 +1693,47 @@
       var tel = String(args.tel || "").trim();
       var desc = String(args.desc || "").trim();
 
-      function execute() {
-        var body = { name: name, type: type };
-        if (code) body.code = code;
-        if (mobile) body.mobile = mobile;
-        if (tel) body.tel = tel;
-        if (desc) body.desc = desc;
+      var data = { name: name, type: type, code: code, mobile: mobile, tel: tel, desc: desc };
+      function refresh(dft) {
+        var d = dft.data || data;
+        dft.title = "ثبت طرف‌حساب جدید";
+        dft.lines = [
+          { label: "نام", value: String(d.name || "") },
+          { label: "نوع", value: String(d.type || "حقیقی") },
+          { label: "کد", value: String(d.code || "—") },
+          { label: "موبایل", value: String(d.mobile || "—") },
+          { label: "تلفن", value: String(d.tel || "—") },
+          { label: "توضیح", value: String(d.desc || "—") }
+        ];
+        dft.summary = "پیش‌نویس ثبت طرف‌حساب جدید «" + (d.name || "") + "» (" + (d.type || "حقیقی") + ")";
+      }
+      function runCommit(d) {
+        if (!String(d.name || "").trim()) return Promise.resolve({ ok: false, message: "نام طرف‌حساب نامعتبر است" });
+        var body = { name: String(d.name), type: String(d.type || "حقیقی") };
+        if (d.code) body.code = String(d.code);
+        if (d.mobile) body.mobile = String(d.mobile);
+        if (d.tel) body.tel = String(d.tel);
+        if (d.desc) body.desc = String(d.desc);
         return apiFetch("POST", "/api/crud/person", body).then(function (r) {
           if (!r.ok) return { ok: false, message: errMsg(r) };
           var row = (r.json && r.json.row) || {};
-          return { ok: true, committed: true, action: "create-person", id: row.id || "", name: row.name || name,
-            summary: "طرف‌حساب «" + (row.name || name) + "» (" + type + ") ثبت شد (شناسه: " + (row.id || "—") + ") — اکنون می‌توانی فاکتور را با همین id ثبت کنی" };
+          return { ok: true, committed: true, action: "create-person", id: row.id || "", name: row.name || d.name,
+            summary: "طرف‌حساب «" + (row.name || d.name) + "» (" + (d.type || "حقیقی") + ") ثبت شد (شناسه: " + (row.id || "—") + ") — اکنون می‌توانی فاکتور را با همین id ثبت کنی" };
         });
       }
-
+      var draft = {
+        title: "ثبت طرف‌حساب جدید",
+        lines: [],
+        data: data,
+        refresh: refresh,
+        execute: function () { return runCommit(draft.data); }
+      };
+      refresh(draft);
       var details = {
         ok: true, preview: true, action: "create-person", name: name, type: type,
-        summary: "پیش‌نویس ثبت طرف‌حساب جدید «" + name + "» (" + type + ")"
+        summary: draft.summary
       };
-      return finishMutating("create-person", details, {
-        title: "ثبت طرف‌حساب جدید",
-        lines: [
-          { label: "نام", value: name },
-          { label: "نوع", value: type },
-          { label: "کد", value: code || "—" },
-          { label: "موبایل", value: mobile || "—" },
-          { label: "تلفن", value: tel || "—" },
-          { label: "توضیح", value: desc || "—" }
-        ],
-        execute: execute
-      });
+      return finishMutating("create-person", details, draft);
     }
   };
 
@@ -2124,7 +2510,17 @@
     }
 
     function renderPending(draft) {
-      addCard("warn", "پیش‌نویس آمادهٔ ثبت — " + (draft.title || ""), (draft.lines || []).map(function (l) { return { label: l.label, value: l.value }; }), [
+      var btns = [
+        {
+          label: "ویرایش دستی", cls: "ghost",
+          onClick: function () {
+            if (typeof window !== "undefined" && typeof window.zenOpenDraftEditor === "function") {
+              window.zenOpenDraftEditor(draft.id);
+              return;
+            }
+            showStatus("ویرایشگر پیش‌نویس بارگیری نشده است — صفحه را بروزرسانی کنید");
+          }
+        },
         {
           label: "تایید و ثبت نهایی در سیستم", cls: "primary",
           onClick: function (btn) {
@@ -2150,7 +2546,8 @@
             btn.closest(".zv-card").style.opacity = "0.5";
           }
         }
-      ]);
+      ];
+      addCard("warn", "پیش‌نویس آمادهٔ ثبت — " + (draft.title || "") + " (برای تغییر کامل موارد، ویرایش دستی را بزنید)", (draft.lines || []).map(function (l) { return { label: l.label, value: l.value }; }), btns);
     }
 
     function renderCommitted(res) {
@@ -2311,7 +2708,13 @@
       if (e && e.key === "Enter") { e.preventDefault(); send.click(); }
     });
     gear.addEventListener("click", function () {
-      settingsBox.classList.toggle("open");
+      /* تنظیمات یکپارچه — همهٔ بخش‌ها در یک پنجرهٔ تب‌دار */
+      if (typeof global.zenOpenSettings === "function") {
+        try { V.closeVoice(); } catch (e) {}
+        global.zenOpenSettings("voice");
+        return;
+      }
+      settingsBox.classList.toggle("open"); /* fallback — اگر پنجرهٔ یکپارچه نبود */
     });
     closeBtn.addEventListener("click", function () { V.closeVoice(); });
     ov.addEventListener("click", function (e) {
@@ -2390,6 +2793,20 @@
        منوی zen-ui دکمهٔ «فرمان صوتی سریع» را با zenOpenVoice باز می‌کند؛
        بدون این نام‌گذاری، هر بار پیام «ماژول فرمان صوتی بارگیری نشده» نمایش داده می‌شد. */
     global.zenOpenVoice = V.openVoice;
+
+    /* تنظیمات هوش مصنوعی — پس از این ماژول (بارگیری بعد از zen-scan) همهٔ
+       ورودی‌های «تنظیمات هوش مصنوعی» به پنجرهٔ یکپارچهٔ تنظیمات (تب هوش مصنوعی
+       و اسکن) هدایت می‌شوند تا فقط یک پنجرهٔ تنظیمات در برنامه وجود داشته باشد.
+       ورگهٔ پشتیبان: شیت کامل موتور اسکن (zenOpenScanEngineSettings از zen-scan). */
+    try {
+      if (typeof global.zenOpenAiSettings !== "function" || !global.__zenAiSettingsUnified) {
+        global.__zenAiSettingsUnified = 1;
+        global.zenOpenAiSettings = function () {
+          if (typeof global.zenOpenSettings === "function") { global.zenOpenSettings("ai"); return; }
+          if (typeof global.zenOpenScanEngineSettings === "function") global.zenOpenScanEngineSettings();
+        };
+      }
+    } catch (e) {}
   }
 
   if (typeof document !== "undefined") {
