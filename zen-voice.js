@@ -582,12 +582,12 @@
     },
     {
       name: "create_invoice_draft_or_commit",
-      description: "ثبت فاکتور فروش یا خرید: نوع فاکتور، طرف‌حساب، ردیف‌ها (شناسهٔ کالا، تعداد، قیمت واحد، تخفیف) و نوع تسویه. جمع کل دقیق محاسبه و در پیش‌نمایش نشان داده می‌شود. قبل از فراخوانی حتماً همهٔ کالاها و طرف‌حساب را با search_inventory_and_parties بررسی کن.",
+      description: "ثبت فاکتور فروش یا خرید: نوع فاکتور، طرف‌حساب، ردیف‌ها (شناسهٔ کالا، تعداد، قیمت واحد، تخفیف) و نوع تسویه. جمع کل دقیق محاسبه و در پیش‌نمایش نشان داده می‌شود. قبل از فراخوانی حتماً همهٔ کالاها و طرف‌حساب را با search_inventory_and_parties بررسی کن. توجه: در فاکتور فروش اگر کاربر نام مشتری را نگفته بود، personId را خالی بگذار — سیستم خودکار طرف‌حساب «مشتری متفرقه» را ثبت می‌کند؛ فقط برای خرید نام تامین‌کننده الزامی است.",
       parameters: {
         type: "OBJECT",
         properties: {
           kind: { type: "STRING", description: "نوع فاکتور", enum: ["SELL", "BUY", "SELL_BACK", "BUY_BACK"] },
-          personId: { type: "STRING", description: "شناسهٔ دقیق مشتری/تامین‌کننده" },
+          personId: { type: "STRING", description: "شناسهٔ دقیق مشتری/تامین‌کننده — در فاکتور فروش اگر نام مشتری گفته نشده بود خالی بگذار تا «مشتری متفرقه» خودکار ثبت شود" },
           items: {
             type: "ARRAY",
             description: "ردیف‌های فاکتور",
@@ -607,7 +607,7 @@
           discount: { type: "NUMBER", description: "تخفیف کل فاکتور" },
           desc: { type: "STRING", description: "توضیح فاکتور" }
         },
-        required: ["kind", "personId", "items"]
+        required: ["kind", "items"]
       }
     },
     {
@@ -665,6 +665,7 @@
       "۱) پیش از ثبت فاکتور، ورود/خروج کالا یا تغییر قیمت، ابتدا با search_inventory_and_parties وجود کالا و طرف‌حساب را بررسی کن و فقط از id دقیق برگشتی استفاده کن. اگر کالا/شخص پیدا نشد یا چند مورد مشابه بود، هیچ چیزی حدسی ثبت نکن؛ گزینه‌ها را بگو و از کاربر انتخاب بخواه.",
       "۱-ب) ثبت کالای جدید، خدمت و مشتری/تامین‌کنندهٔ جدید کاملاً پشتیبانی می‌شود: اگر جستجو نتیجه نداد و کاربر خواست چیز جدیدی ثبت شود، با create_product یا create_person انجامش بده و هرگز نگو «امکانش نیست» یا «باید در خود برنامه ثبت کنید». این ثبت‌ها هم پیش‌نویس و تایید کاربر دارند.",
       "۱-ج) جستجو با شناسهٔ (id) هم جواب می‌دهد: اگر در پاسخ قبلی ابزار id داد یا کاربر شناسه را گفت، همان را عیناً با search_inventory_and_parties جستجو کن. اگر خالی برگشت، پیش از اعلام «یافت نشد» حداقل یک بار دیگر با واژهٔ کوتاه‌تر (فقط یک کلمهٔ مهم نام) یا شکل دیگر نام جستجو کن. اگر کالا با id پیدا شد، همان id را در فاکتور/سند استفاده کن.",
+      "۱-د) فاکتور فروش بدون نام خریدار: اگر کاربر هنگام فروش نام مشتری را نگفته بود، هیچ‌وقت ثبت را متوقف نکن و نام نپرس؛ personId را خالی بگذار — سیستم خودکار طرف‌حساب «مشتری متفرقه» را ثبت می‌کند و در پاسخ فقط بگو فاکتور به نام مشتری متفرقه ثبت شد. فقط برای فاکتور خرید، نام تامین‌کننده لازم است.",
       "۲) برای تاریخ‌گذاری هر سند فقط از get_today_jalali_info استفاده کن و هرگز تاریخ را حدس نزن.",
       "۳) اعداد را دقیق نگه دار؛ اگر کاربر عدد را با واژه گفت («دویست هزار»)، ابزارها آن را نرمال می‌کنند — مقدار نهایی را در پاسخت عیناً اعلام کن.",
       "۴) پاسخ نهایی را فارسی، کوتاه و شفاف بده؛ برای عملیات ثبت‌شده، نوع سند، طرف‌حساب، ردیف‌ها و جمع کل را ذکر کن.",
@@ -813,6 +814,29 @@
       var row = (isArr(r.json.rows) && r.json.rows[0]) || null;
       if (!row) return { ok: false, notFound: true, message: "طرف‌حساب موردنظر در دیتابیس یافت نشد" };
       return { ok: true, row: row };
+    });
+  }
+
+  /* ---------- مشتری متفرقه — فاکتور فروش بدون ذکر نام خریدار ----------
+     بار اول: طرف‌حساب «مشتری متفرقه» در دیتابیس ساخته می‌شود؛ دفعات بعد:
+     همان سابقه بازیابی و فاکتور به نام او ثبت می‌شود. تطبیق نام نرم است
+     (بی‌توجهی به نیم‌فاصله/فاصله و ی/ك عربی) تا رکورد تکراری نسازد. */
+  var WALKIN_CUSTOMER_NAME = "مشتری متفرقه";
+  function resolveWalkinCustomer() {
+    return apiFetch("GET", "/api/crud/person").then(function (r) {
+      var rows = (r.ok && isArr(r.json.rows)) ? r.json.rows : [];
+      var want = PURE.normSearch(WALKIN_CUSTOMER_NAME).replace(/\s+/g, "");
+      for (var i = 0; i < rows.length; i++) {
+        var nm = PURE.normSearch(rows[i].name == null ? "" : rows[i].name).replace(/\s+/g, "");
+        if (nm && nm === want) return { ok: true, row: rows[i], created: false };
+      }
+      return apiFetch("POST", "/api/crud/person", {
+        name: WALKIN_CUSTOMER_NAME, type: "حقیقی",
+        desc: "ثبت خودکار — فروش بدون ذکر نام خریدار"
+      }).then(function (r2) {
+        if (!r2.ok) return { ok: false, message: errMsg(r2) || "ساخت طرف‌حساب «" + WALKIN_CUSTOMER_NAME + "» ناموفق بود" };
+        return { ok: true, row: (r2.json && r2.json.row) || { id: "", name: WALKIN_CUSTOMER_NAME }, created: true };
+      });
     });
   }
 
@@ -1431,8 +1455,23 @@
       if (KINDS.indexOf(kind) < 0) return Promise.resolve({ ok: false, message: "نوع فاکتور نامعتبر است: " + String(args.kind) });
       var kindLabel = KIND_LABELS[kind];
       var personId = String(args.personId || "");
+      var walkinUsed = false;
       var items = isArr(args.items) ? args.items : [];
-      if (!personId) return Promise.resolve({ ok: false, message: "طرف‌حساب داده نشد — ابتدا با جستجو id را بگیر" });
+      /* فاکتور فروش بدون نام خریدار → طرف‌حساب «مشتری متفرقه» خودکار ثبت می‌شود؛
+         برای خرید همچنان نام تامین‌کننده لازم است. */
+      function resolvePerson() {
+        if (personId) return fetchPersonById(personId);
+        if (kind === "SELL") {
+          return resolveWalkinCustomer().then(function (wr) {
+            if (!wr.ok) return wr;
+            walkinUsed = true;
+            personId = String((wr.row && wr.row.id) || "");
+            if (!personId) return { ok: false, message: "ثبت خودکار «" + WALKIN_CUSTOMER_NAME + "» ناموفق بود — شناسه‌ای برگشت نشد" };
+            return fetchPersonById(personId);
+          });
+        }
+        return Promise.resolve({ ok: false, message: "طرف‌حساب داده نشد — برای فاکتور خرید نام تامین‌کننده لازم است (فقط فروش بدون نام با «مشتری متفرقه» ثبت می‌شود)" });
+      }
       if (!items.length) return Promise.resolve({ ok: false, message: "حداقل یک ردیف کالا لازم است" });
       if (items.length > MAX_INVOICE_ITEMS) return Promise.resolve({ ok: false, message: "حداکثر " + MAX_INVOICE_ITEMS + " ردیف در یک فاکتور صوتی مجاز است" });
       var invDiscount = PURE.normalizeNumericArg(args.discount) || 0;
@@ -1467,7 +1506,7 @@
           return validateItem(i + 1);
         });
       }
-      return fetchPersonById(personId).then(function (pr) {
+      return resolvePerson().then(function (pr) {
         if (!pr.ok) return { ok: false, message: pr.message };
         var person = pr.row;
         return validateItem(0).then(function (err) {
@@ -1479,6 +1518,7 @@
           var data = {
             kind: kind, kindLabel: kindLabel,
             personId: personId, personName: person.name,
+            walkin: walkinUsed,
             date: today.date,
             payType: payType,
             desc: desc || ("ثبت صوتی فاکتور " + kindLabel),
@@ -1525,7 +1565,7 @@
                   ok: true, committed: true, action: "invoice", kind: d.kind, kindLabel: d.kindLabel || KIND_LABELS[d.kind],
                   person: d.personName || "", itemsCount: rows.length, total: totals.total,
                   invoiceNumber: inv.number || null, invoiceId: inv.id || null, date: d.date, payType: pay,
-                  summary: "فاکتور " + (d.kindLabel || KIND_LABELS[d.kind]) + " شماره " + (inv.number || "—") + " برای «" + (d.personName || d.personId) + "» با جمع کل " + fmtPrice(totals.total) + " تومان ثبت شد"
+                  summary: "فاکتور " + (d.kindLabel || KIND_LABELS[d.kind]) + " شماره " + (inv.number || "—") + (d.walkin ? " بدون نام خریدار (مشتری متفرقه)" : " برای «" + (d.personName || d.personId) + "»") + " با جمع کل " + fmtPrice(totals.total) + " تومان ثبت شد"
                 };
                 if (!V.getPrefs().autoStoreDocs) return res;
                 return autoStoreDocForInvoice(d, inv, rows, res);
@@ -1549,6 +1589,7 @@
             dft.lines = rows.map(function (v, idx) {
               return { label: "ردیف " + (idx + 1), value: v.title + " — " + v.count + " × " + fmtPrice(v.unitPrice) + (v.discount ? " (تخفیف " + fmtPrice(v.discount) + ")" : "") + " = " + fmtPrice(v.rowTotal) };
             }).concat([
+              { label: "طرف‌حساب", value: (d.personName || d.personId || "—") + (d.walkin ? " (بدون نام خریدار — ثبت خودکار)" : "") },
               { label: "تاریخ", value: String(d.date || today.date) },
               { label: "تسویه", value: String(d.payType || payType) },
               { label: "جمع اقلام", value: fmtPrice(totals.sub) + " تومان" },
@@ -1556,7 +1597,7 @@
               { label: "تخفیف کل", value: fmtPrice(disc) + " تومان" },
               { label: "جمع کل نهایی", value: fmtPrice(totals.total) + " تومان" }
             ]);
-            dft.summary = "پیش‌نویس فاکتور " + (d.kindLabel || kindLabel) + " برای «" + (d.personName || d.personId) + "» با " + rows.length + " ردیف — جمع کل " + fmtPrice(totals.total) + " تومان";
+            dft.summary = "پیش‌نویس فاکتور " + (d.kindLabel || kindLabel) + (d.walkin ? " بدون نام خریدار (مشتری متفرقه)" : " برای «" + (d.personName || d.personId) + "»") + " با " + rows.length + " ردیف — جمع کل " + fmtPrice(totals.total) + " تومان";
           }
 
           /* گیت موجودی در لحظهٔ ساخت پیش‌نویس (و دوباره در لحظهٔ ثبت) */

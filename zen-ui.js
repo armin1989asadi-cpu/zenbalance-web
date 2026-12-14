@@ -119,8 +119,11 @@
     window.zenSetUIMode(getMode() === "modern" ? "classic" : "modern");
   };
 
-  /* ناوبری به صفحهٔ تنظیمات برنامه — از پنجرهٔ اسکن و شیت هوش مصنوعی استفاده می‌شود */
+  /* ناوبری به تنظیمات — از پنجرهٔ اسکن و شیت هوش مصنوعی استفاده می‌شود.
+     تنها ورودی تنظیمات، پنجرهٔ یکپارچهٔ تب‌بندی‌شده است؛ اگر بارگیری نشده بود
+     به صفحهٔ تنظیمات خود برنامه برمی‌گردیم (رفتار قدیمی به‌عنوان fallback). */
   window.zenGoSettings = function () {
+    if (typeof window.zenOpenSettings === "function") { window.zenOpenSettings(); return true; }
     var labels = ["تنظیمات پایه", "تنظیمات"];
     for (var i = 0; i < labels.length; i++) {
       var ab = asideBtnByTitle(labels[i]);
@@ -911,6 +914,47 @@
       var sec = document.createElement("div");
       sec.className = "zen-ui-menu-group";
       sec.setAttribute("data-group", g.title);
+      /* گروه «تنظیمات» — تنها یک ورودی: پنجرهٔ یکپارچهٔ تنظیمات (تب‌بندی‌شده).
+         همهٔ گزینه‌های پراکندهٔ صفحهٔ تنظیمات برنامه (کاربران، شخصی‌سازی،
+         تنظیمات پایه، پشتیبان‌گیری، تغییر رمز، تاریخچه عملیات) تب‌های همان
+         پنجره هستند و دیگر به‌صورت آیتم جدا در منو نمایش داده نمی‌شوند. */
+      if (g.title === "تنظیمات") {
+        sec.setAttribute("data-search", "تنظیمات پنجرهٔ یکپارچه عمومی فروش انبار فرمان صوتی هوش مصنوعی اسکن کاربران شخصی‌سازی پشتیبان‌گیری بازیابی تغییر رمز عبور تاریخچه عملیات");
+        var gtS = document.createElement("button");
+        gtS.type = "button";
+        gtS.className = "zen-ui-menu-group-title zen-menu-group-toggle";
+        gtS.setAttribute("aria-expanded", "true");
+        gtS.title = "نمایش / عدم نمایش زیرگروه‌ها";
+        gtS.appendChild(chevron());
+        var lblS = document.createElement("span");
+        lblS.className = "zen-menu-group-label";
+        lblS.textContent = "تنظیمات";
+        gtS.appendChild(lblS);
+        var cntS = document.createElement("span");
+        cntS.className = "zen-menu-count";
+        cntS.textContent = "(1)";
+        gtS.appendChild(cntS);
+        function applyColS(c) {
+          sec.classList.toggle("zen-collapsed", !!c);
+          gtS.setAttribute("aria-expanded", c ? "false" : "true");
+        }
+        gtS.addEventListener("click", function () {
+          var now = !sec.classList.contains("zen-collapsed");
+          applyColS(now);
+          colSave("تنظیمات", now);
+        });
+        sec.appendChild(gtS);
+        var wrapS = document.createElement("div");
+        wrapS.className = "zen-menu-items";
+        wrapS.appendChild(menuItemRow("تنظیمات", "پنجرهٔ یکپارچهٔ تنظیمات همهٔ بخش‌ها", function () {
+          if (typeof window.zenOpenSettings === "function") window.zenOpenSettings();
+          else showToast("پنجرهٔ تنظیمات بارگیری نشده است");
+        }));
+        sec.appendChild(wrapS);
+        if (colMap()["تنظیمات"]) applyCol(true);
+        listWrap.appendChild(sec);
+        return;
+      }
       sec.setAttribute("data-search", (g.title + " " + g.items.map(function (it) { return it.t; }).join(" ")));
       var gt = document.createElement("button");
       gt.type = "button";
@@ -1021,6 +1065,8 @@
     /* توجه: فیلد جستجو به‌صورت خودکار فوکوس نمی‌شود — روی موبایل صفحه‌کلید
        مجازی فقط وقتی باز شود که خود کاربر روی فیلد لمس کند. */
   }
+  /* برای آزمون‌های شیم و بازکردن منو از بیرون */
+  window.zenOpenMenuSheet = openMenuSheet;
 
   /* ============================================================
      حالت هوشمند — تشخیص بخش فعلی و پیشنهاد اقدامات زمینه‌ای
@@ -2735,6 +2781,8 @@
     root.textContent = "";
     root.appendChild(buildPanel(root));
   }
+  /* برای پنجرهٔ یکپارچهٔ تنظیمات — تب «شخصی‌سازی» همان پنل کامل را درون خودش می‌سازد */
+  window.zenBuildCxPanel = buildPanelInto;
 
   /* ---------- ناظر DOM ---------- */
   var pending = null;
@@ -3457,9 +3505,15 @@
     var TABS = [
       ["general", "عمومی و فروش/انبار"],
       ["voice", "فرمان صوتی"],
-      ["ai", "هوش مصنوعی و اسکن"]
+      ["ai", "هوش مصنوعی و اسکن"],
+      ["users", "کاربران"],
+      ["cx", "شخصی‌سازی"],
+      ["backup", "پشتیبان‌گیری و بازیابی"],
+      ["password", "تغییر رمز عبور"],
+      ["history", "تاریخچه عملیات"]
     ];
     var sheet = openSheet("تنظیمات", function (body, foot) {
+      body.appendChild(h("div", "font-size:11px;color:#6b7280;margin:0 0 10px 0", "تنها ورودی تنظیمات برنامه همین پنجره است — هر بخش یک تب دارد"));
       var tabBar = h("div", "display:flex;gap:6px;margin:0 0 14px 0;flex-wrap:wrap");
       var content = h("div");
       body.appendChild(tabBar);
@@ -3617,11 +3671,51 @@
         content.appendChild(adv);
       }
 
+      /* --- تب‌های صفحه‌های خود برنامه: کاربران، پشتیبان‌گیری، تغییر رمز، تاریخچه --- */
+      function openHostPage(label) {
+        var aside = doc.querySelector("aside");
+        var target = null;
+        if (aside) {
+          var list = aside.querySelectorAll("button,a");
+          for (var i = 0; i < list.length; i++) {
+            var t = (list[i].textContent || "").replace(/\s+/g, " ").trim();
+            if (t === label) { target = list[i]; break; }
+          }
+        }
+        if (!target) { toast("صفحهٔ «" + label + "» در برنامه یافت نشد"); return; }
+        closeSheet();
+        try { target.click(); } catch (e) { toast("بازکردن صفحهٔ «" + label + "» ناموفق بود"); }
+      }
+      function renderHostTab(label, desc) {
+        while (content.firstChild) content.removeChild(content.firstChild);
+        content.appendChild(h("div", "font-size:13px;color:#374151;line-height:1.9;margin:0 0 12px 0", desc));
+        var b = h("button", BTN_P, "باز کردن صفحهٔ «" + label + "»");
+        b.type = "button";
+        b.addEventListener("click", function () { openHostPage(label); });
+        content.appendChild(b);
+        content.appendChild(h("div", "font-size:11px;color:#6b7280;margin:10px 0 0 0", "این بخش صفحهٔ خود برنامه است؛ پس از باز شدن، همهٔ امکانات آن صفحه در دسترس خواهد بود."));
+      }
+
+      /* --- تب شخصی‌سازی — همان پنل کامل ادمین، درون همین تب --- */
+      function renderCx() {
+        while (content.firstChild) content.removeChild(content.firstChild);
+        content.appendChild(h("div", "font-size:12px;color:#6b7280;margin:0 0 10px 0", "ظاهر، نام بخش‌ها، ستون‌ها و نوار پایین — پس از ذخیره برای همهٔ کاربران اعمال می‌شود"));
+        if (typeof window.zenBuildCxPanel === "function") {
+          try { window.zenBuildCxPanel(content); return; } catch (e) {}
+        }
+        renderHostTab("شخصی‌سازی", "پنل شخصی‌سازی بارگیری نشده است — می‌توانید صفحهٔ اصلی آن را باز کنید.");
+      }
+
       function render(key) {
         markActive(key);
         if (key === "general") renderGeneral();
         else if (key === "voice") renderVoice();
-        else renderAi();
+        else if (key === "ai") renderAi();
+        else if (key === "cx") renderCx();
+        else if (key === "users") renderHostTab("کاربران", "مدیریت کاربران برنامه: افزودن کاربر، تعیین نقش و سطح دسترسی هر بخش، ویرایش یا حذف کاربر.");
+        else if (key === "backup") renderHostTab("پشتیبان‌گیری و بازیابی", "تهیهٔ نسخهٔ پشتیبان از دیتابیس و بازیابی اطلاعات در زمان نیاز.");
+        else if (key === "password") renderHostTab("تغییر رمز عبور", "تغییر رمز ورود کاربر جاری برای حفظ امنیت حساب.");
+        else if (key === "history") renderHostTab("تاریخچه عملیات", "مشاهدهٔ گردش عملیات: ثبت، ویرایش و حذف اسناد به تفکیک کاربر و زمان.");
       }
       var start = "general";
       for (var i = 0; i < TABS.length; i++) if (TABS[i][0] === startTab) start = startTab;
