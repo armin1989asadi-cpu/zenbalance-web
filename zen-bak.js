@@ -1,0 +1,1549 @@
+/* zen-bak — بازیابی اطلاعات از فایل پشتیبان (.bak) نرم‌افزار «حسابداری آسان پلاس»
+ * =====================================================================
+ * فایل .bak این نرم‌افزار در واقع همان DB.mdb با فرمت Access Jet 4 است.
+ * این ماژول با موتور zen-mdb (پارسر Jet 4) جدول‌ها را می‌خواند و با نگاشت
+ * کامل به ساختار Zenbalance تبدیل و از طریق API محلی خود برنامه (fetch
+ * رهگیری‌شده /api/backup) در دیتابیس برنامه ثبت می‌کند.
+ *
+ * دو حالت انتقال:
+ *   • جایگزینی کامل — اطلاعات فعلی پاک و فقط داده‌های فایل .bak ثبت می‌شود
+ *     (کاربران و تنظیمات فعلی دست‌نخورده می‌مانند).
+ *   • ادغام — رکوردهای تکراری (با کلید طبیعی هر جدول) نادیده گرفته می‌شوند
+ *     و بقیه به اطلاعات فعلی اضافه می‌شود.
+ *
+ * بخش خالص (بدون DOM) روی zenBakCore منتشر می‌شود تا در تست Node قابل اجرا باشد.
+ */
+(function (root) {
+  "use strict";
+
+  /* ============================================================
+     بخش ۱ — ابزارهای خالص (تاریخ، عدد، نرمال‌سازی)
+     ============================================================ */
+
+  var CORE = {};
+
+  function div(a, b) { return ~~(a / b); }
+  function mod(a, b) { return a - ~~(a / b) * b; }
+
+  /* تبدیل میلادی → جلالی با تقویم ICU مرورگر — همان روش خود برنامه (zen-link)
+     و با fallback ریاضی jalaali برای محیط‌های بدون Intl فارسی */
+  function jalCal(jy) {
+    var breaks = [-61, 9, 38, 199, 426, 686, 756, 818, 1111, 1181, 1210, 1635, 2060, 2097, 2192, 2262, 2324, 2394, 2456, 3178];
+    var bl = breaks.length, gy = jy + 621, leapJ = -14, jp = breaks[0], jm, jump = 0, leap, n, i;
+    for (i = 1; i < bl; i += 1) {
+      jm = breaks[i];
+      jump = jm - jp;
+      if (jy < jm) break;
+      leapJ = leapJ + div(jump, 33) * 8 + div(mod(jump, 33), 4);
+      jp = jm;
+    }
+    n = jy - jp;
+    leapJ = leapJ + div(n, 33) * 8 + div(mod(n, 33) + 3, 4);
+    if (mod(jump, 33) === 4 && jump - n === 4) leapJ += 1;
+    var leapG = div(gy, 4) - div((div(gy, 100) + 1) * 3, 4) - 150;
+    var march = 20 + leapJ - leapG;
+    if (jump - n < 6) n = n - jump + div(jump + 4, 33) * 33;
+    leap = mod(mod(n + 1, 33) - 1, 4);
+    if (leap === -1) leap = 4;
+    return { leap: leap, gy: gy, march: march };
+  }
+  function g2d(gy, gm, gd) {
+    var d = div((gy + div(gm - 8, 6) + 100100) * 1461, 4)
+      + div(153 * mod(gm + 9, 12) + 2, 5)
+      + gd - 34840408
+      - div(div(gy + div(gm - 8, 6) + 100100, 100) * 3, 4)
+      + 752;
+    return d;
+  }
+  function d2g(jdn) {
+    var j = 4 * jdn + 139361631;
+    j = j + div((4 * jdn + 183187720), 146097) * 3 / 4 * 4 - 3908;
+    var i = div(mod(j, 1461), 4) * 5 + 308;
+    var gd = div(mod(i, 153), 5) + 1;
+    var gm = mod(div(i, 153), 12) + 1;
+    var gy = div(j, 1461) - 100100 + div(8 - gm, 6);
+    return { gy: gy, gm: gm, gd: gd };
+  }
+  function d2j(jdn) {
+    var gy = d2g(jdn).gy, jy = gy - 621, r = jalCal(jy), jdn1f = g2d(gy, 3, r.march), jd, jm, k;
+    k = jdn - jdn1f;
+    if (k >= 0) {
+      if (k <= 185) { jm = 1 + div(k, 31); jd = mod(k, 31) + 1; return { jy: jy, jm: jm, jd: jd }; }
+      k -= 186;
+    } else {
+      jy -= 1; k += 179;
+      if (r.leap === 1) k += 1;
+    }
+    jm = 7 + div(k, 30);
+    jd = mod(k, 30) + 1;
+    return { jy: jy, jm: jm, jd: jd };
+  }
+  CORE.gregorianToJalali = function (gy, gm, gd) {
+    /* مسیر اصلی: تقویم ICU (منطبق با تقویم نمایش برنامه) */
+    try {
+      var dt = new Date(Date.UTC(gy, gm - 1, gd, 12, 0, 0));
+      var p = new Intl.DateTimeFormat("en-US-u-ca-persian", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "UTC" }).format(dt);
+      var a = String(p).split("/");
+      if (a.length >= 3) {
+        var y = parseInt(String(a[2]).replace(/[^0-9]/g, ""), 10);
+        var mo = parseInt(String(a[0]).replace(/[^0-9]/g, ""), 10);
+        var d = parseInt(String(a[1]).replace(/[^0-9]/g, ""), 10);
+        if (y > 1200 && y < 1600 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return { jy: y, jm: mo, jd: d };
+      }
+    } catch (e) { /* fallback ریاضی */ }
+    return d2j(g2d(gy, gm, gd));
+  };
+
+  function pad2(n) { return n < 10 ? "0" + n : "" + n; }
+
+  /* ارقام فارسی/عربی و جداکنندهٔ هزارگان → عدد */
+  CORE.num = function (v) {
+    if (v === null || v === undefined || v === "") return null;
+    if (typeof v === "number") return isFinite(v) ? v : null;
+    var s = String(v)
+      .replace(/[۰-۹]/g, function (d) { return String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)); })
+      .replace(/[٠-٩]/g, function (d) { return String("٠١٢٣٤٥٦٧٨٩".indexOf(d)); })
+      .replace(/[,٬\s]/g, "").trim();
+    if (!s) return null;
+    var n = Number(s);
+    return isFinite(n) ? n : null;
+  };
+  CORE.intVal = function (v) {
+    var n = CORE.num(v);
+    return n === null ? null : Math.round(n);
+  };
+
+  /* نرمال‌سازی متن فارسی برای کلید مقایسه — فاصله‌ها و نیم‌فاصله‌ها حذف می‌شوند
+     تا «کالای یک»، «کالای‌یک» و «کالاییک» همه یک کلید باشند */
+  CORE.normName = function (s) {
+    return String(s === null || s === undefined ? "" : s)
+      .replace(/[ي]/g, "ی").replace(/[ك]/g, "ک")
+      .replace(/[۰-۹]/g, function (d) { return String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)); })
+      .replace(/[٠-٩]/g, function (d) { return String("٠١٢٣٤٥٦٧٨٩".indexOf(d)); })
+      .replace(/[\u200c\u200f\u200e]/g, "")
+      .replace(/\s+/g, "").trim();
+  };
+
+  /* نرمال‌سازی برای «نمایش» — فاصله‌ها حفظ می‌شوند، فقط یکدست‌سازی حروف */
+  CORE.normText = function (s) {
+    return String(s === null || s === undefined ? "" : s)
+      .replace(/[ي]/g, "ی").replace(/[ك]/g, "ک")
+      .replace(/\u200c/g, " ").replace(/[\u200f\u200e]/g, "")
+      .replace(/\s+/g, " ").trim();
+  };
+
+  /* تاریخ‌های اپ اصلی → «jy/mm/dd» جلالی
+     انواع ورودی: ۱۴۰۳/۰۵/۱۲ (جلالی متنی)، 2022-07-17 10:46:14 (میلادی)، 1900-01-01 (خالی) */
+  CORE.toJalaliDate = function (v) {
+    if (v === null || v === undefined) return null;
+    var s = String(v).trim();
+    if (!s) return null;
+    /* ارقام فارسی/عربی → لاتین */
+    s = s.replace(/[۰-۹]/g, function (d) { return String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)); })
+         .replace(/[٠-٩]/g, function (d) { return String("٠١٢٣٤٥٦٧٨٩".indexOf(d)); });
+    var m = s.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})/);
+    if (m) {
+      var y = parseInt(m[1], 10), mo = parseInt(m[2], 10), d = parseInt(m[3], 10);
+      if (y >= 1200 && y <= 1600) return y + "/" + pad2(mo) + "/" + pad2(d); /* جلالی متنی */
+      if (y >= 1900 && y <= 2200) { var j = CORE.gregorianToJalali(y, mo, d); return j.jy + "/" + pad2(j.jm) + "/" + pad2(j.jd); }
+      return null;
+    }
+    m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) {
+      var y2 = parseInt(m[1], 10), mo2 = parseInt(m[2], 10), d2 = parseInt(m[3], 10);
+      if (y2 >= 1900 && y2 <= 2200) {
+        if (y2 === 1900 && mo2 === 1 && d2 === 1) return null; /* تاریخ خالی اپ اصلی */
+        if (y2 === 1899 || (y2 === 1900 && mo2 === 1 && d2 <= 2)) return null;
+        var j2 = CORE.gregorianToJalali(y2, mo2, d2);
+        return j2.jy + "/" + pad2(j2.jm) + "/" + pad2(j2.jd);
+      }
+      return null;
+    }
+    return null;
+  };
+
+  /* برچسب فارسی انواع سند برای پیش‌نمایش */
+  CORE.KIND_LABELS = {
+    SELL: "فاکتور فروش", SELL_PRE: "پیش‌فاکتور", SELL_BACK: "برگشت از فروش",
+    BUY: "فاکتور خرید", BUY_BACK: "برگشت از خرید",
+    ENTER: "ورود کالا", EXIT: "خروج کالا", ENTER_BACK: "برگشت به انبار", EXIT_BACK: "خروج برگشتی",
+    TRANSIT: "حواله انبار", REQUEST: "سفارش خرید", MANUFACTURE: "تولید", DISSOCIATE: "تفکیک",
+    RECEIVE: "دریافت", PAY: "پرداخت", INCOME: "درآمد", COST: "هزینه", VAT: "مالیات",
+    CAPITAL: "سرمایه / برداشت", FUND: "صندوق", DEBTOR: "بدهکاری اول دوره", CREDITOR: "بستانکاری اول دوره",
+    COMMISSION: "پورسانت بازاریاب"
+  };
+
+  /* ============================================================
+     بخش ۲ — موتور نگاشت جدول‌های اپ اصلی → جداول Zenbalance
+     ============================================================ */
+
+  /* کمکی‌های دسترسی به جدول خام پارسر */
+  function T(tbls, name) {
+    var t = tbls[name];
+    if (!t || !t.cols) return null;
+    return t;
+  }
+  function colIdx(t, col) { return t.cols.indexOf(col); }
+  /* جدول خام → آرایهٔ رکوردهای شیءگرا */
+  function rows(tbls, name) {
+    var t = T(tbls, name);
+    if (!t) return [];
+    return t.rows.map(function (r) {
+      var o = {};
+      for (var i = 0; i < t.cols.length; i++) o[t.cols[i]] = r[i];
+      return o;
+    }).filter(function (o) {
+      /* ردیف‌های خالی کامل حذف می‌شوند (صفحه‌های آزاد) */
+      return o && Object.keys(o).length > 0;
+    });
+  }
+  function deleted(v) { return v === true || v === 1 || v === "1" || v === "true"; }
+  function notDeleted(v) { return !deleted(v); }
+
+  /* payType اپ اصلی → گزینه‌های شناخته‌شدهٔ Zenbalance */
+  function mapPayType(v) {
+    if (v === null || v === undefined || v === "") return "نقدی";
+    var s = CORE.normName(v);
+    if (["نقدی", "نسیه", "چک", "کارتخوان", "کارت به کارت"].indexOf(s) >= 0) return s;
+    var n = CORE.intVal(v);
+    if (n === 1) return "نقدی";
+    if (n === 2) return "نسیه";
+    if (n === 3) return "چک";
+    if (n === 4) return "کارت به کارت";
+    return "نقدی";
+  }
+
+  /* وضعیت چک اپ اصلی → وضعیت‌های Zenbalance */
+  function mapCheckStatus(v) {
+    if (v === null || v === undefined || v === "") return "درجریان";
+    var s = CORE.normName(v);
+    if (["درجریان", "پاس شده", "برگشتی", "باطل شده"].indexOf(s) >= 0) return s;
+    var n = CORE.intVal(v);
+    if (n === 1) return "درجریان";
+    if (n === 2) return "پاس شده";
+    if (n === 3) return "برگشتی";
+    if (n === 4) return "باطل شده";
+    return "درجریان";
+  }
+
+  /* نوع فاکتور مرتبط در پرداخت/دریافت */
+  function mapFactorType(v) {
+    if (v === null || v === undefined || v === "") return null;
+    var s = CORE.normName(v);
+    if (s === "فروش" || s === "sell" || s === "SELL") return "sell";
+    if (s === "خرید" || s === "buy" || s === "BUY") return "buy";
+    return s;
+  }
+
+  /**
+   * نگاشت اصلی.
+   * @param tbls   خروجی zenMdb.parse().tables
+   * @param opts   { mode: 'merge'|'replace' }
+   * @param ctx    { current: جداول فعلی از GET /api/backup (برای ادغام)،
+   *                 today: 'jy/mm/dd'، userId: شناسهٔ کاربر جاری }
+   * @returns { tables, stats, warnings }
+   */
+  CORE.mapBak = function (tbls, opts, ctx) {
+    opts = opts || {};
+    ctx = ctx || {};
+    var mode = opts.mode === "replace" ? "replace" : "merge";
+    var warnings = [];
+    var stats = {};
+    function stat(k, v) { stats[k] = v; }
+
+    /* --- شناسه‌ها و نگاشت‌ها --- */
+    function mkId(tag, orig) {
+      return "bak_" + tag + "_" + orig;
+    }
+    var idSeq = 0;
+    function newId(tag) { idSeq += 1; return "bak_" + tag + "_" + idSeq; }
+
+    var out = {};
+    function put(key, rowsArr) { out[key] = rowsArr; }
+
+    /* جداول فعلی برای ادغام */
+    var cur = {};
+    if (mode === "merge" && ctx.current) {
+      var curKeys = ["users", "userAccesses", "personGroups", "persons", "banks", "units", "stores",
+        "costTypes", "incomeTypes", "assets", "checkbooks", "productGroups", "productSubs", "products",
+        "services", "storeProducts", "formulas", "formulaItems", "invoices", "invoiceItems",
+        "storeDocs", "storeDocItems", "financeDocs", "checks", "bankTransfers", "personDealings",
+        "tells", "reminders", "logs", "settings"];
+      curKeys.forEach(function (k) { cur[k] = (ctx.current[k] || []).slice(); });
+    }
+    function curRows(key, pred) {
+      return (cur[key] || []).filter(pred || function () { return true; });
+    }
+
+    /* ایندکس‌های جداول فعلی برای ادغام */
+    function indexBy(key, fn) {
+      var m = {};
+      (cur[key] || []).forEach(function (r) {
+        var k = fn(r);
+        if (k !== null && k !== undefined && k !== "") { if (!m[k]) m[k] = r; }
+      });
+      return m;
+    }
+
+    /* ---------- گروه اشخاص / کالا / انواع (یکتا بر اساس نام) ---------- */
+    var personGroupsMap = {}; /* origId → newId */
+    var pgIndex = indexBy("personGroups", function (r) { return CORE.normName(r.name); });
+    var pgRows = curRows("personGroups").slice();
+    var pgSeen = {};
+    pgRows.forEach(function (r) { pgSeen[CORE.normName(r.name)] = 1; });
+    var pgCount = 0;
+    rows(tbls, "PersonGroupList").forEach(function (r) {
+      var nm = CORE.normText(r.PersonGroupName);
+      var nk = CORE.normName(r.PersonGroupName);
+      if (!nm) return;
+      var orig = CORE.intVal(r.PersonGroupID);
+      if (pgSeen[nk]) {
+        if (orig !== null) personGroupsMap[orig] = pgIndex[nk].id;
+        return;
+      }
+      pgSeen[nk] = 1;
+      var id = orig !== null ? mkId("pg", orig) : newId("pg");
+      if (orig !== null) personGroupsMap[orig] = id;
+      pgRows.push({ id: id, name: nm });
+      pgCount++;
+    });
+    put("personGroups", pgRows);
+    stat("personGroups", pgCount);
+
+    var unitMap = {};
+    var uIndex = indexBy("units", function (r) { return CORE.normName(r.name); });
+    var uRows = curRows("units").slice();
+    var uSeen = {};
+    uRows.forEach(function (r) { uSeen[CORE.normName(r.name)] = 1; });
+    var uCount = 0;
+    rows(tbls, "UnitList").forEach(function (r) {
+      var nm = CORE.normText(r.UnitName);
+      var nk = CORE.normName(r.UnitName);
+      if (!nm) return;
+      var orig = CORE.intVal(r.UnitID);
+      if (uSeen[nk]) { if (orig !== null) unitMap[orig] = uIndex[nk].id; return; }
+      uSeen[nk] = 1;
+      var id = orig !== null ? mkId("u", orig) : newId("u");
+      if (orig !== null) unitMap[orig] = id;
+      uRows.push({ id: id, name: nm, status: r.UnitStatus !== false });
+      uCount++;
+    });
+    if (!uRows.length) { /* واحد پیش‌فرض */
+      uRows.push({ id: newId("u"), name: "عدد", status: true });
+      uCount++;
+    }
+    put("units", uRows);
+    stat("units", uCount);
+
+    var storeMap = {};
+    var stIndex = indexBy("stores", function (r) { return CORE.normName(r.name); });
+    var stRows = curRows("stores").slice();
+    var stSeen = {};
+    stRows.forEach(function (r) { stSeen[CORE.normName(r.name)] = 1; });
+    var stCount = 0, anyDefault = stRows.some(function (r) { return r.isDefault; });
+    var firstStoreOrig = null;
+    rows(tbls, "StoreList").forEach(function (r) {
+      var nm = CORE.normText(r.StoreName);
+      var nk = CORE.normName(r.StoreName);
+      if (!nm) return;
+      var orig = CORE.intVal(r.StoreID);
+      if (firstStoreOrig === null && orig !== null && r.StoreStatus !== false) firstStoreOrig = orig;
+      if (stSeen[nk]) { if (orig !== null) storeMap[orig] = stIndex[nk].id; return; }
+      stSeen[nk] = 1;
+      var isDef = deleted(r.StoreDefault);
+      if (isDef) anyDefault = true;
+      var id = orig !== null ? mkId("st", orig) : newId("st");
+      if (orig !== null) storeMap[orig] = id;
+      stRows.push({ id: id, name: nm, tel: r.StoreTel == null ? null : String(r.StoreTel), address: r.StoreAddress == null ? null : String(r.StoreAddress), isDefault: isDef, deleted: r.StoreStatus === false });
+      stCount++;
+    });
+    var defaultStoreId = null;
+    if (!anyDefault && stRows.length) {
+      /* هیچ انبار پیش‌فرض نیست — انبار فعال اول */
+      for (var si = 0; si < stRows.length; si++) {
+        if (!stRows[si].deleted) { stRows[si].isDefault = true; break; }
+      }
+    }
+    stRows.forEach(function (r) { if (r.isDefault && !r.deleted && !defaultStoreId) defaultStoreId = r.id; });
+    if (!defaultStoreId && stRows.length) defaultStoreId = stRows[0].id;
+    put("stores", stRows);
+    stat("stores", stCount);
+
+    var costTypeMap = {};
+    var ctIndex = indexBy("costTypes", function (r) { return CORE.normName(r.name); });
+    var ctRows = curRows("costTypes").slice();
+    var ctSeen = {}; ctRows.forEach(function (r) { ctSeen[CORE.normName(r.name)] = 1; });
+    var ctCount = 0;
+    rows(tbls, "CostTypeList").forEach(function (r) {
+      var nm = CORE.normText(r.CostTypeName);
+      var nk = CORE.normName(r.CostTypeName);
+      if (!nm) return;
+      var orig = CORE.intVal(r.CostTypeID);
+      if (ctSeen[nk]) { if (orig !== null) costTypeMap[orig] = ctIndex[nk].id; return; }
+      ctSeen[nk] = 1;
+      var id = orig !== null ? mkId("ct", orig) : newId("ct");
+      if (orig !== null) costTypeMap[orig] = id;
+      ctRows.push({ id: id, name: nm });
+      ctCount++;
+    });
+    if (!ctRows.length) { ctRows.push({ id: newId("ct"), name: "متفرقه" }); ctCount++; }
+    put("costTypes", ctRows);
+    stat("costTypes", ctCount);
+
+    var incomeTypeMap = {};
+    var itIndex = indexBy("incomeTypes", function (r) { return CORE.normName(r.name); });
+    var itRows = curRows("incomeTypes").slice();
+    var itSeen = {}; itRows.forEach(function (r) { itSeen[CORE.normName(r.name)] = 1; });
+    var itCount = 0;
+    rows(tbls, "IncomeTypeList").forEach(function (r) {
+      var nm = CORE.normText(r.IncomeTypeName);
+      var nk = CORE.normName(r.IncomeTypeName);
+      if (!nm) return;
+      var orig = CORE.intVal(r.IncomeTypeID);
+      if (itSeen[nk]) { if (orig !== null) incomeTypeMap[orig] = itIndex[nk].id; return; }
+      itSeen[nk] = 1;
+      var id = orig !== null ? mkId("it", orig) : newId("it");
+      if (orig !== null) incomeTypeMap[orig] = id;
+      itRows.push({ id: id, name: nm });
+      itCount++;
+    });
+    if (!itRows.length) { itRows.push({ id: newId("it"), name: "متفرقه" }); itCount++; }
+    put("incomeTypes", itRows);
+    stat("incomeTypes", itCount);
+
+    /* ---------- بانک‌ها و دفتر چک ---------- */
+    var bankMap = {};
+    var bIndex = indexBy("banks", function (r) { return CORE.normName(r.name) + "|" + CORE.normName(r.kind); });
+    var bRows = curRows("banks").slice();
+    var bSeen = {}; bRows.forEach(function (r) { bSeen[CORE.normName(r.name) + "|" + CORE.normName(r.kind)] = 1; });
+    var bCount = 0;
+    rows(tbls, "BankList").forEach(function (r) {
+      var nm = CORE.normText(r.BankName);
+      var nk = CORE.normName(r.BankName);
+      if (!nm) return;
+      var kind = nm === "صندوق" ? "صندوق" : "بانک";
+      var orig = CORE.intVal(r.BankID);
+      var key = nm + "|" + kind;
+      if (bSeen[key]) { if (orig !== null) bankMap[orig] = bIndex[key].id; return; }
+      bSeen[key] = 1;
+      var id = orig !== null ? mkId("b", orig) : newId("b");
+      if (orig !== null) bankMap[orig] = id;
+      bRows.push({
+        id: id, name: nm, kind: kind,
+        firstAmount: CORE.num(r.BankFirstAmount) || 0,
+        bankName: nm === "صندوق" ? null : nm,
+        accountNo: r.BankNo == null ? null : String(r.BankNo),
+        cardNo: r.BankCart == null ? null : String(r.BankCart),
+        shaba: r.BankShaba == null ? null : String(r.BankShaba),
+        desc: r.BankDesc == null ? null : String(r.BankDesc),
+        isDefault: deleted(r.BankDefault) || orig === 0,
+        deleted: deleted(r.BankDeleted) || r.BankStatus === false
+      });
+      bCount++;
+    });
+    put("banks", bRows);
+    stat("banks", bCount);
+
+    var checkbookMap = {};
+    var cbIndex = indexBy("checkbooks", function (r) { return CORE.normName(r.name); });
+    var cbRows = curRows("checkbooks").slice();
+    var cbSeen = {}; cbRows.forEach(function (r) { cbSeen[CORE.normName(r.name)] = 1; });
+    var cbCount = 0;
+    rows(tbls, "CheckbookList").forEach(function (r) {
+      var nm = CORE.normText(r.CheckbookName);
+      var nk = CORE.normName(r.CheckbookName);
+      if (!nm) return;
+      var orig = CORE.intVal(r.CheckbookID);
+      if (cbSeen[nk]) { if (orig !== null) checkbookMap[orig] = cbIndex[nk].id; return; }
+      cbSeen[nk] = 1;
+      var id = orig !== null ? mkId("cb", orig) : newId("cb");
+      if (orig !== null) checkbookMap[orig] = id;
+      cbRows.push({
+        id: id, name: nm,
+        bankName: r.CheckbookBank == null ? null : String(r.CheckbookBank),
+        accountNo: r.CheckbookNo == null ? null : String(r.CheckbookNo),
+        cardNo: r.CheckbookCart == null ? null : String(r.CheckbookCart),
+        shaba: r.CheckbookShaba == null ? null : String(r.CheckbookShaba),
+        desc: r.CheckbookDesc == null ? null : String(r.CheckbookDesc),
+        status: r.CheckbookStatus !== false
+      });
+      cbCount++;
+    });
+    put("checkbooks", cbRows);
+    stat("checkbooks", cbCount);
+
+    /* ---------- گروه و زیرگروه کالا ---------- */
+    var productGroupMap = {};
+    var prgIndex = indexBy("productGroups", function (r) { return CORE.normName(r.name); });
+    var prgRows = curRows("productGroups").slice();
+    var prgSeen = {}; prgRows.forEach(function (r) { prgSeen[CORE.normName(r.name)] = 1; });
+    var prgCount = 0;
+    rows(tbls, "ProductGroupList").forEach(function (r) {
+      var nm = CORE.normText(r.ProductGroupName);
+      var nk = CORE.normName(r.ProductGroupName);
+      if (!nm) return; /* گروه صفر بدون نام */
+      var orig = CORE.intVal(r.ProductGroupID);
+      if (prgSeen[nk]) { if (orig !== null) productGroupMap[orig] = prgIndex[nk].id; return; }
+      prgSeen[nk] = 1;
+      var id = orig !== null ? mkId("prg", orig) : newId("prg");
+      if (orig !== null) productGroupMap[orig] = id;
+      prgRows.push({ id: id, name: nm });
+      prgCount++;
+    });
+    put("productGroups", prgRows);
+    stat("productGroups", prgCount);
+
+    var productSubMap = {};
+    var prsIndex = indexBy("productSubs", function (r) { return CORE.normName(r.groupId) + ">" + CORE.normName(r.name); });
+    var prsRows = curRows("productSubs").slice();
+    var prsSeen = {}; prsRows.forEach(function (r) { prsSeen[CORE.normName(r.groupId) + ">" + CORE.normName(r.name)] = 1; });
+    var prsCount = 0;
+    rows(tbls, "ProductSubList").forEach(function (r) {
+      var nm = CORE.normText(r.ProductSubName);
+      var nk = CORE.normName(r.ProductSubName);
+      if (!nm) return; /* زیرگروه صفر */
+      var orig = CORE.intVal(r.ProductSubID);
+      var gid = productGroupMap[CORE.intVal(r.ProductGroupID)] || null;
+      var key = (gid || "?") + ">" + nm;
+      if (prsSeen[key]) { if (orig !== null) productSubMap[orig] = prsIndex[key].id; return; }
+      prsSeen[key] = 1;
+      var id = orig !== null ? mkId("prs", orig) : newId("prs");
+      if (orig !== null) productSubMap[orig] = id;
+      prsRows.push({ id: id, groupId: gid, name: nm });
+      prsCount++;
+    });
+    put("productSubs", prsRows);
+    stat("productSubs", prsCount);
+
+    /* ---------- اشخاص ---------- */
+    var personMap = {}; /* origId → newId */
+    var pIndexName = indexBy("persons", function (r) { return CORE.normName(r.name); });
+    var pRows = curRows("persons").slice();
+    var pSeen = {}; pRows.forEach(function (r) { pSeen[CORE.normName(r.name)] = 1; });
+    var pCount = 0;
+    var today = ctx.today || null;
+    rows(tbls, "PersonList").forEach(function (r) {
+      var nm = CORE.normText(r.PersonName);
+      var nk = CORE.normName(r.PersonName);
+      if (!nm && r.PersonLastName) nm = CORE.normName(r.PersonLastName);
+      if (!nm) return;
+      var orig = CORE.intVal(r.PersonID);
+      if (pSeen[nk]) { if (orig !== null) personMap[orig] = pIndexName[nk].id; return; }
+      pSeen[nk] = 1;
+      var id = orig !== null ? mkId("p", orig) : newId("p");
+      if (orig !== null) personMap[orig] = id;
+      pRows.push({
+        id: id,
+        groupId: personGroupsMap[CORE.intVal(r.PersonGroupID)] || null,
+        code: r.PersonCode == null ? null : String(r.PersonCode),
+        name: nm,
+        type: CORE.normName(r.PersonType) === "حقوقی" ? "حقوقی" : "حقیقی",
+        tel: r.PersonTel == null ? null : String(r.PersonTel),
+        mobile: r.PersonMobile == null ? null : String(r.PersonMobile),
+        email: r.PersonEmail == null ? null : String(r.PersonEmail),
+        address: r.PersonAddress == null ? null : String(r.PersonAddress),
+        postalCode: r.PersonPostalCode == null ? null : String(r.PersonPostalCode),
+        nationalCode: r.PersonNationalCode == null ? null : String(r.PersonNationalCode),
+        economicalCode: r.PersonEconomical == null ? null : String(r.PersonEconomical),
+        shaba: r.PersonShaba == null ? null : String(r.PersonShaba),
+        cardNumber: r.PersonCardNumber == null ? null : String(r.PersonCardNumber),
+        bankName: r.PersonBankName == null ? null : String(r.PersonBankName),
+        accountNumber: r.PersonBankNumber == null ? null : String(r.PersonBankNumber),
+        desc: r.PersonDesc == null ? null : String(r.PersonDesc),
+        visitor: r.PersonVisitor === true || r.PersonVisitor === 1,
+        visitPercent: CORE.num(r.PersonVisitPercent) || 0,
+        deleted: deleted(r.PersonDeleted)
+      });
+      pCount++;
+    });
+    put("persons", pRows);
+    stat("persons", pCount);
+
+    /* ---------- کالاها ---------- */
+    var productMap = {};
+    var prodIndex = indexBy("products", function (r) {
+      var k = r.serial || r.barcode || r.barcode2 || CORE.normName(r.name);
+      return k ? String(k) : null;
+    });
+    var prodRows = curRows("products").slice();
+    var prodSeen = {};
+    prodRows.forEach(function (r) {
+      var k = r.serial || r.barcode || r.barcode2 || CORE.normName(r.name);
+      if (k) prodSeen[String(k)] = 1;
+    });
+    var prCount = 0;
+    /* موجودی انبار اپ اصلی — برای min/max کالا و ردیف‌های انبار */
+    var storeProductsSrc = rows(tbls, "StoreProductList");
+    var spByProduct = {};
+    storeProductsSrc.forEach(function (r) {
+      var pid = CORE.intVal(r.ProductID);
+      if (pid === null) return;
+      if (!spByProduct[pid]) spByProduct[pid] = [];
+      spByProduct[pid].push(r);
+    });
+    rows(tbls, "ProductList").forEach(function (r) {
+      var nm = CORE.normText(r.ProductName);
+      var nk = CORE.normName(r.ProductName);
+      if (!nm) return;
+      var orig = CORE.intVal(r.ProductID);
+      var key = String(r.ProductSerial || r.ProductBarcode2 || nm);
+      if (prodSeen[key]) { if (orig !== null) productMap[orig] = prodIndex[key].id; return; }
+      prodSeen[key] = 1;
+      var id = orig !== null ? mkId("pr", orig) : newId("pr");
+      if (orig !== null) productMap[orig] = id;
+      var sps = orig !== null ? (spByProduct[orig] || []) : [];
+      var minA = null, maxA = null;
+      if (sps.length === 1) {
+        minA = CORE.num(sps[0].StoreProductMin);
+        maxA = CORE.num(sps[0].StoreProductMax);
+      }
+      prodRows.push({
+        id: id,
+        subId: productSubMap[CORE.intVal(r.ProductSubID)] || null,
+        unitId: unitMap[CORE.intVal(r.UnitID)] || null,
+        name: nm,
+        serial: r.ProductSerial == null ? null : String(r.ProductSerial),
+        barcode: null,
+        barcode2: r.ProductBarcode2 == null ? null : String(r.ProductBarcode2),
+        priceDate: new Date().toISOString(),
+        buyPrice: CORE.num(r.ProductBuyPrice) || 0,
+        sellPrice: CORE.num(r.ProductPrice) || 0,
+        buyDiscount: CORE.num(r.ProductBuyDiscount) || 0,
+        sellDiscount: CORE.num(r.ProductSellDiscount) || 0,
+        taxPercent: CORE.num(r.ProductTaxPercent) || 0,
+        initialAmount: CORE.num(r.ProductAmount) || 0,
+        minAmount: minA === null ? 0 : minA,
+        maxAmount: maxA === null ? 0 : maxA,
+        desc: r.ProductDesc == null ? null : String(r.ProductDesc),
+        status: r.ProductStatus !== false,
+        deleted: deleted(r.ProductDeleted)
+      });
+      prCount++;
+    });
+    put("products", prodRows);
+    stat("products", prCount);
+
+    /* ---------- موجودی انبار ---------- */
+    var spRows = curRows("storeProducts").slice();
+    var spSeen = {};
+    spRows.forEach(function (r) { spSeen[String(r.storeId) + ">" + String(r.productId)] = 1; });
+    var spCount = 0;
+    storeProductsSrc.forEach(function (r) {
+      var sid = storeMap[CORE.intVal(r.StoreID)], pid = productMap[CORE.intVal(r.ProductID)];
+      if (!sid || !pid) return;
+      var key = sid + ">" + pid;
+      if (spSeen[key]) return;
+      spSeen[key] = 1;
+      spRows.push({
+        id: newId("sp"),
+        storeId: sid, productId: pid,
+        amount: CORE.num(r.StoreProductAmount) || 0,
+        min: CORE.num(r.StoreProductMin) || 0,
+        max: CORE.num(r.StoreProductMax) || 0,
+        loc: r.StoreProductLoc == null ? null : String(r.StoreProductLoc)
+      });
+      spCount++;
+    });
+    put("storeProducts", spRows);
+    stat("storeProducts", spCount);
+
+    /* ---------- دارایی‌ها ---------- */
+    var asRows = curRows("assets").slice();
+    var asSeen = {}; asRows.forEach(function (r) { asSeen[CORE.normName(r.name) + "|" + CORE.normName(r.serial)] = 1; });
+    var asCount = 0;
+    rows(tbls, "AssetList").forEach(function (r) {
+      var nm = CORE.normText(r.AssetName);
+      var nk = CORE.normName(r.AssetName);
+      if (!nm) return;
+      var key = nm + "|" + CORE.normName(r.AssetSerial);
+      if (asSeen[key]) return;
+      asSeen[key] = 1;
+      asRows.push({
+        id: newId("as"), name: nm,
+        number: r.AssetNumber == null ? null : String(r.AssetNumber),
+        serial: r.AssetSerial == null ? null : String(r.AssetSerial),
+        barcode: r.AssetBarcode == null ? null : String(r.AssetBarcode),
+        amount: CORE.intVal(r.AssetAmount) || 0,
+        price: CORE.num(r.AssetPrice) || 0,
+        desc: r.AssetDesc == null ? null : String(r.AssetDesc),
+        deleted: deleted(r.AssetDeleted)
+      });
+      asCount++;
+    });
+    put("assets", asRows);
+    stat("assets", asCount);
+
+    /* ---------- فرمول‌ها (تولید) و قواعد تفکیک ---------- */
+    var formulaMap = {};  /* FormulaID → id */
+    var ruleFormulaMap = {}; /* RuleID → id */
+    var fRows = curRows("formulas").slice();
+    var fSeen = {}; fRows.forEach(function (r) { fSeen[CORE.normName(r.kind) + ">" + CORE.normName(r.name)] = 1; });
+    var fCount = 0;
+    rows(tbls, "FormulaList").forEach(function (r) {
+      var nm = CORE.normText(r.FormulaName);
+      var nk = CORE.normName(r.FormulaName);
+      if (!nm) return;
+      var key = "تولید>" + nm;
+      var orig = CORE.intVal(r.FormulaID);
+      var id;
+      if (fSeen[key]) { if (orig !== null) formulaMap[orig] = null; return; }
+      fSeen[key] = 1;
+      id = newId("f");
+      if (orig !== null) formulaMap[orig] = id;
+      fRows.push({
+        id: id, name: nm, kind: "تولید",
+        productId: productMap[CORE.intVal(r.ProductID)] || null,
+        desc: r.FormulaDesc == null ? null : String(r.FormulaDesc),
+        deleted: deleted(r.FormulaDeleted)
+      });
+      fCount++;
+    });
+    rows(tbls, "RuleList").forEach(function (r) {
+      var nm = CORE.normText(r.RuleName);
+      var nk = CORE.normName(r.RuleName);
+      if (!nm) return;
+      var key = "تفکیک>" + nm;
+      var orig = CORE.intVal(r.RuleID);
+      if (fSeen[key]) { if (orig !== null) ruleFormulaMap[orig] = null; return; }
+      fSeen[key] = 1;
+      var id = newId("rf");
+      if (orig !== null) ruleFormulaMap[orig] = id;
+      fRows.push({
+        id: id, name: nm, kind: "تفکیک",
+        productId: productMap[CORE.intVal(r.ProductID)] || null,
+        desc: r.RuleDesc == null ? null : String(r.RuleDesc),
+        deleted: deleted(r.RuleDeleted)
+      });
+      fCount++;
+    });
+    put("formulas", fRows);
+    stat("formulas", fCount);
+
+    var fiRows = curRows("formulaItems").slice();
+    var fiCount = 0;
+    rows(tbls, "FormulaDetailList").forEach(function (r) {
+      var fid = formulaMap[CORE.intVal(r.FormulaID)], pid = productMap[CORE.intVal(r.ProductID)];
+      if (!fid || !pid) return;
+      fiRows.push({ id: newId("fi"), formulaId: fid, productId: pid, count: CORE.num(r.ProductCount) || 0, text: r.ProductText == null ? null : String(r.ProductText) });
+      fiCount++;
+    });
+    rows(tbls, "RuleDetailList").forEach(function (r) {
+      var fid = ruleFormulaMap[CORE.intVal(r.RuleID)], pid = productMap[CORE.intVal(r.ProductID)];
+      if (!fid || !pid) return;
+      fiRows.push({ id: newId("rfi"), formulaId: fid, productId: pid, count: CORE.num(r.ProductCount) || 0, text: r.ProductText == null ? null : String(r.ProductText) });
+      fiCount++;
+    });
+    put("formulaItems", fiRows);
+    stat("formulaItems", fiCount);
+
+    /* ---------- فاکتورها (فروش/خرید/برگشت) ---------- */
+    var invoiceMap = {}; /* origId (SellID/BuyID/BackID) → id */
+    var invKey = {}; /* کلید یکتا برای ادغام */
+    if (mode === "merge") {
+      curRows("invoices").forEach(function (r) {
+        invKey[String(r.kind) + "|" + (r.number === null || r.number === undefined ? "?" : Math.round(Number(r.number) || 0)) + "|" + (r.personId || "?") + "|" + r.date + "|" + Math.round(Number(r.price) || 0)] = 1;
+      });
+    }
+    var invRows = curRows("invoices").slice();
+    var iiRows = curRows("invoiceItems").slice();
+    var invCount = 0, iiCount = 0, invSkip = 0;
+    function addInvoice(srcTable, kind, rowsArr, itemsTable, idCol, numCol, dateCol, priceCol, discCol, taxCol, typeCol, bankCol, descCol, isPreCol, deletedCol, itemsIdCol) {
+      rows(tbls, srcTable).forEach(function (r) {
+        var orig = CORE.intVal(r[idCol]);
+        var number = CORE.intVal(r[numCol]);
+        var date = CORE.toJalaliDate(r[dateCol]) || today || "1300/01/01";
+        var pid = personMap[CORE.intVal(r.PersonID)] || null;
+        var price = Math.round(CORE.num(r[priceCol]) || 0);
+        var key = kind + "|" + (number === null ? "?" : number) + "|" + (pid || "?") + "|" + date + "|" + price;
+        if (mode === "merge" && invKey[key]) { if (orig !== null) invoiceMap[orig] = null; invSkip++; return; }
+        invKey[key] = 1;
+        var id = newId("inv");
+        if (orig !== null) invoiceMap[orig] = id;
+        var isPre = isPreCol ? deleted(r[isPreCol]) : false;
+        invRows.push({
+          id: id,
+          kind: kind,
+          number: number === null ? 0 : number,
+          personId: pid,
+          date: date,
+          price: price,
+          discount: Math.round(CORE.num(r[discCol]) || 0),
+          tax: Math.round(CORE.num(r[taxCol]) || 0),
+          payType: mapPayType(r[typeCol]),
+          bankId: bankMap[CORE.intVal(r[bankCol])] || null,
+          visitorId: null,
+          desc: r[descCol] == null ? null : String(r[descCol]),
+          storeId: defaultStoreId,
+          inStore: !isPre && (kind === "SELL" || kind === "BUY"),
+          isPre: isPre,
+          converted: 0,
+          deleted: deletedCol ? deleted(r[deletedCol]) : false
+        });
+        invCount++;
+        /* ردیف‌های فاکتور */
+        rows(tbls, itemsTable).forEach(function (ir) {
+          if (CORE.intVal(ir[itemsIdCol]) !== orig) return;
+          var title = CORE.normText(ir.ProductName);
+          if (!title) return;
+          iiRows.push({
+            id: newId("ii"),
+            invoiceId: id,
+            productId: productMap[CORE.intVal(ir.ProductID)] || null,
+            title: title,
+            count: CORE.num(ir.ProductCount) || 0,
+            unitPrice: CORE.num(ir.ProductUnitPrice) || 0,
+            discount: CORE.num(ir.ProductDiscount) || 0,
+            tax: CORE.num(ir.ProductTax) || 0,
+            text: ir.ProductText == null ? null : String(ir.ProductText)
+          });
+          iiCount++;
+        });
+      });
+    }
+    addInvoice("SellList", "SELL", null, "SellDetailList", "SellID", "SellNumber", "SellDate", "SellPrice", "SellDiscount", "SellTax", "SellType", "BankID", "SellDesc", "IsPreFactor", "SellDeleted", "SellID");
+    addInvoice("BuyList", "BUY", null, "BuyDetailList", "BuyID", "BuyNumber", "BuyDate", "BuyPrice", "BuyDiscount", "BuyTax", "BuyType", "BankID", "BuyDesc", null, "BuyDeleted", "BuyID");
+    addInvoice("BackList", "SELL_BACK", null, "BackDetailList", "BackID", "BackNumber", "BackDate", "BackPrice", "BackDiscount", "BackTax", "BackType", "BankID", "BackDesc", null, "BackDeleted", "BackID");
+    stat("invoices", invCount);
+    stat("invoiceItems", iiCount);
+    stat("invoicesSkipped", invSkip);
+    put("invoices", invRows);
+    put("invoiceItems", iiRows);
+
+    /* پورسانت بازاریاب — VisitorList به فاکتور و FinanceDoc COMMISSION */
+    var visitorBySell = {};
+    rows(tbls, "VisitorList").forEach(function (r) {
+      var sid = CORE.intVal(r.SellID);
+      if (sid !== null && !visitorBySell[sid]) visitorBySell[sid] = r;
+    });
+    invRows.forEach(function (inv) {
+      /* invoice id → orig id پیدا نمی‌شود مستقیم؛ نگاشت وارونه می‌سازیم */
+    });
+    (function () {
+      /* visitorId روی فاکتورهای فروش */
+      Object.keys(invoiceMap).forEach(function (orig) {
+        var iid = invoiceMap[orig];
+        var v = visitorBySell[orig];
+        if (!iid || !v) return;
+        for (var i = 0; i < invRows.length; i++) {
+          if (invRows[i].id === iid) { invRows[i].visitorId = personMap[CORE.intVal(v.PersonID)] || null; break; }
+        }
+      });
+    })();
+
+    /* ---------- اسناد انبار ---------- */
+    var storeDocMap = {}; /* origId → id */
+    var sdRows = curRows("storeDocs").slice();
+    var sdiRows = curRows("storeDocItems").slice();
+    var sdKey = {};
+    if (mode === "merge") {
+      curRows("storeDocs").forEach(function (r) {
+        sdKey[String(r.kind) + "|" + (r.number === null || r.number === undefined ? "?" : Math.round(Number(r.number) || 0)) + "|" + r.date + "|" + (r.storeId || "?") + "|" + (r.store2Id || "-")] = 1;
+      });
+    }
+    var sdCount = 0, sdiCount = 0, sdSkip = 0;
+    function addStoreDoc(srcTable, kind, itemsTable, idCol, numCol, dateCol, descCol, storeCol, store2Col, invoiceCol, formulaCol, deletedCol, itemsIdCol, formulaKind) {
+      rows(tbls, srcTable).forEach(function (r) {
+        var orig = CORE.intVal(r[idCol]);
+        var number = CORE.intVal(r[numCol]);
+        var date = CORE.toJalaliDate(r[dateCol]) || today || "1300/01/01";
+        var sid = storeMap[CORE.intVal(r[storeCol])] || defaultStoreId;
+        var sid2 = store2Col ? (storeMap[CORE.intVal(r[store2Col])] || null) : null;
+        var pid = personMap[CORE.intVal(r.PersonID)] || null;
+        var key = kind + "|" + (number === null ? "?" : number) + "|" + date + "|" + (sid || "?") + "|" + (sid2 || "-");
+        if (mode === "merge" && sdKey[key]) { if (orig !== null) storeDocMap[orig] = null; sdSkip++; return; }
+        sdKey[key] = 1;
+        var id = newId("sd");
+        if (orig !== null) storeDocMap[orig] = id;
+        var invId = invoiceCol ? (invoiceMap[CORE.intVal(r[invoiceCol])] || null) : null;
+        sdRows.push({
+          id: id, kind: kind,
+          number: number === null ? 0 : number,
+          personId: pid,
+          date: date,
+          storeId: sid || null,
+          store2Id: sid2,
+          formulaId: formulaCol ? (formulaKind === "rule" ? (ruleFormulaMap[CORE.intVal(r[formulaCol])] || null) : (formulaMap[CORE.intVal(r[formulaCol])] || null)) : null,
+          price: 0,
+          desc: r[descCol] == null ? null : String(r[descCol]),
+          invoiceId: invId,
+          deleted: deletedCol ? deleted(r[deletedCol]) : false
+        });
+        sdCount++;
+        rows(tbls, itemsTable).forEach(function (ir) {
+          if (CORE.intVal(ir[itemsIdCol]) !== orig) return;
+          var prId = productMap[CORE.intVal(ir.ProductID)];
+          if (!prId) return;
+          sdiRows.push({
+            id: newId("sdi"),
+            docId: id,
+            productId: prId,
+            count: CORE.num(ir.ProductCount) || 0,
+            text: ir.ProductText == null ? null : String(ir.ProductText)
+          });
+          sdiCount++;
+        });
+      });
+    }
+    addStoreDoc("EnterList", "ENTER", "EnterDetailList", "EnterID", "EnterNumber", "EnterDate", "EnterDesc", "StoreID", null, "FactorID", null, "EnterDeleted", "EnterID");
+    addStoreDoc("ExitList", "EXIT", "ExitDetailList", "ExitID", "ExitNumber", "ExitDate", "ExitDesc", "StoreID", null, "FactorID", null, "ExitDeleted", "ExitID");
+    addStoreDoc("InBackList", "ENTER_BACK", "InBackDetailList", "InBackID", "InBackNumber", "InBackDate", "InBackDesc", null, null, "FactorID", null, "InBackDeleted", "InBackID");
+    addStoreDoc("OutBackList", "EXIT_BACK", "OutBackDetailList", "OutBackID", "OutBackNumber", "OutBackDate", "OutBackDesc", null, null, "FactorID", null, "OutBackDeleted", "OutBackID");
+    addStoreDoc("TransitList", "TRANSIT", "TransitDetailList", "TransitID", "TransitNumber", "TransitDate", "TransitDesc", "StoreID1", "StoreID2", null, null, "TransitDeleted", "TransitID");
+    addStoreDoc("RequestList", "REQUEST", "RequestDetailList", "RequestID", "RequestNumber", "RequestDate", "RequestDesc", null, null, null, null, "RequestDeleted", "RequestID");
+    addStoreDoc("ManufactureList", "MANUFACTURE", "ManufactureDetailList", "ManufactureID", "ManufactureNumber", "ManufactureDate", "ManufactureDesc", "StoreID", null, null, "FormulaID", "ManufactureDeleted", "ManufactureID");
+    addStoreDoc("DissociationList", "DISSOCIATE", "DissociationDetailList", "DissociationID", null, "DissociationDate", "DissociationDesc", "StoreID", null, null, "RuleID", "DissociationDeleted", "DissociationID", "rule");
+    stat("storeDocs", sdCount);
+    stat("storeDocItems", sdiCount);
+    stat("storeDocsSkipped", sdSkip);
+    put("storeDocs", sdRows);
+    put("storeDocItems", sdiRows);
+
+    /* ---------- امور مالی ---------- */
+    var finKey = {};
+    if (mode === "merge") {
+      curRows("financeDocs").forEach(function (r) {
+        finKey[String(r.kind) + "|" + r.date + "|" + Math.round(Number(r.price) || 0) + "|" + (r.personId || "?") + "|" + (r.bankId || "-")] = 1;
+      });
+    }
+    var finRows = curRows("financeDocs").slice();
+    var finCount = 0, finSkip = 0;
+    function addFinance(srcTable, kind, idCol, dateCol, priceCol, descCol, typeCol, bankCol, extra) {
+      rows(tbls, srcTable).forEach(function (r) {
+        var date = CORE.toJalaliDate(r[dateCol]) || today || "1300/01/01";
+        var pid = personMap[CORE.intVal(r.PersonID)] || null;
+        var price = Math.round(CORE.num(r[priceCol]) || 0);
+        var bid = bankMap[CORE.intVal(r[bankCol])] || null;
+        var key = kind + "|" + date + "|" + price + "|" + (pid || "?") + "|" + (bid || "-");
+        if (mode === "merge" && finKey[key]) { finSkip++; return; }
+        finKey[key] = 1;
+        var row = {
+          id: newId("fd"),
+          kind: kind,
+          personId: pid,
+          typeId: null, typeName: null,
+          date: date,
+          price: price,
+          payType: mapPayType(r.PayType || r.ReceiveType || r.IncomeType || r.FundType || r.HarvestType || r.CostType || r.PayTaxType),
+          bankId: bid,
+          factorType: mapFactorType(r.FactorType),
+          factorId: null,
+          desc: r[descCol] == null ? null : String(r[descCol]),
+          peygiri: r.CostPeygiri || r.IncomePeygiri || r.PayPeygiri || r.ReceivePeygiri || r.FundPeygiri || r.HarvestPeygiri || null,
+          deleted: deleted(r[extra && extra.deletedCol])
+        };
+        if (extra && extra.typeMap) {
+          var tid = extra.typeMap[CORE.intVal(r[extra.typeCol])];
+          if (tid) { row.typeId = tid; row.typeName = null; }
+        }
+        if (extra && extra.withFactor) {
+          var ft = mapFactorType(r.FactorType);
+          var mapped = null;
+          if (ft === "sell" || ft === "buy") mapped = invoiceMap[CORE.intVal(r.FactorID)] || null;
+          row.factorId = mapped;
+        }
+        finRows.push(row);
+        finCount++;
+      });
+    }
+    addFinance("ReceiveList", "RECEIVE", "ReceiveID", "ReceiveDate", "ReceivePrice", "ReceiveDesc", null, "BankID", { deletedCol: "ReceiveDeleted", withFactor: true });
+    addFinance("PayList", "PAY", "PayID", "PayDate", "PayPrice", "PayDesc", null, "BankID", { deletedCol: "PayDeleted", withFactor: true });
+    addFinance("CostList", "COST", "CostID", "CostDate", "CostPrice", "CostDesc", null, "BankID", { deletedCol: "CostDeleted", typeMap: costTypeMap, typeCol: "CostTypeID" });
+    addFinance("IncomeList", "INCOME", "IncomeID", "IncomeDate", "IncomePrice", "IncomeDesc", null, "BankID", { deletedCol: "IncomeDeleted", typeMap: incomeTypeMap, typeCol: "IncomeTypeID" });
+    addFinance("PayTaxList", "VAT", "PayTaxID", "PayTaxDate", "PayTaxPrice", "PayTaxDesc", null, "BankID", { deletedCol: "PayTaxDeleted" });
+    addFinance("FundList", "FUND", "FundID", "FundDate", "FundPrice", "FundDesc", null, "BankID", { deletedCol: "FundDeleted" });
+    addFinance("HarvestList", "CAPITAL", "HarvestID", "HarvestDate", "HarvestPrice", "HarvestDesc", null, "BankID", { deletedCol: "HarvestDeleted" });
+    addFinance("DebtorList", "DEBTOR", "DebtorID", "DebtorDate", "DebtorPrice", "DebtorDesc", null, null, { deletedCol: "DebtorDeleted" });
+    addFinance("CreditorList", "CREDITOR", "CreditorID", "CreditorDate", "CreditorPrice", "CreditorDesc", null, null, { deletedCol: "CreditorDeleted" });
+    stat("financeDocs", finCount);
+    stat("financeDocsSkipped", finSkip);
+    put("financeDocs", finRows);
+
+    /* پورسانت بازاریاب — از VisitorList */
+    (function () {
+      var vc = 0;
+      rows(tbls, "VisitorList").forEach(function (r) {
+        var pid = personMap[CORE.intVal(r.PersonID)];
+        if (!pid) return;
+        var date = CORE.toJalaliDate(r.VisitorDate) || today || "1300/01/01";
+        finRows.push({
+          id: newId("fvc"),
+          kind: "COMMISSION",
+          personId: pid,
+          typeId: null, typeName: null,
+          date: date,
+          price: Math.round(CORE.num(r.VisitorPrice) || 0),
+          payType: "نقدی",
+          bankId: null,
+          factorType: "invoice",
+          factorId: invoiceMap[CORE.intVal(r.SellID)] || null,
+          desc: r.VisitorDesc == null ? "پورسانت بازاریاب" : String(r.VisitorDesc),
+          peygiri: null,
+          deleted: deleted(r.VisitorDeleted)
+        });
+        vc++;
+      });
+      stat("commissions", vc);
+      finCount += vc;
+    })();
+
+    /* ---------- چک‌ها ---------- */
+    var checkKey = {};
+    if (mode === "merge") {
+      curRows("checks").forEach(function (r) {
+        checkKey[String(r.kind) + "|" + (r.number || "?") + "|" + r.date + "|" + Math.round(Number(r.price) || 0) + "|" + (r.personId || "?")] = 1;
+      });
+    }
+    var chRows = curRows("checks").slice();
+    var chCount = 0, chSkip = 0;
+    function addCheck(srcTable, kind, idCol, numCol, dateCol, regCol, deletedCol, sayyadCol) {
+      rows(tbls, srcTable).forEach(function (r) {
+        var date = CORE.toJalaliDate(r.CheckDate) || today || "1300/01/01";
+        var number = r[numCol] === null || r[numCol] === undefined ? null : String(r[numCol]);
+        var pid = personMap[CORE.intVal(r.PersonID)] || null;
+        var price = Math.round(CORE.num(r.CheckPrice) || 0);
+        var key = kind + "|" + (number || "?") + "|" + date + "|" + price + "|" + (pid || "?");
+        if (mode === "merge" && checkKey[key]) { chSkip++; return; }
+        checkKey[key] = 1;
+        var sayyad = sayyadCol ? (deleted(r[sayyadCol]) || CORE.normName(r.CheckType) === "صیادی") : CORE.normName(r.CheckType) === "صیادی";
+        chRows.push({
+          id: newId("chk"),
+          kind: kind,
+          number: number,
+          personId: pid,
+          date: date,
+          regDate: CORE.toJalaliDate(r[regCol]) || date,
+          price: price,
+          bankName: r.CheckBank == null ? null : String(r.CheckBank),
+          branch: r.CheckBranch == null ? null : String(r.CheckBranch),
+          checkTo: r.CheckTo == null ? null : String(r.CheckTo),
+          status: mapCheckStatus(r.CheckStatus),
+          payType: null,
+          bankId: bankMap[CORE.intVal(r.BankID)] || null,
+          checkbookId: checkbookMap[CORE.intVal(r.CheckbookID)] || null,
+          desc: r.CheckDesc == null ? null : String(r.CheckDesc),
+          factorType: mapFactorType(r.FactorType),
+          factorId: null,
+          sayyad: sayyad,
+          deleted: deleted(r[deletedCol])
+        });
+        chCount++;
+      });
+    }
+    addCheck("SellCheckList", "RECEIVE", "SellCheckID", "SellCheckNumber", "CheckDate", "SellCheckRegTime", "SellCheckDeleted", "SellCheckSayyad");
+    addCheck("BuyCheckList", "PAY", "BuyCheckID", "BuyCheckNumber", "CheckDate", "BuyCheckRegTime", "BuyCheckDeleted", "BuyCheckSayyad");
+    stat("checks", chCount);
+    stat("checksSkipped", chSkip);
+    put("checks", chRows);
+
+    /* ---------- انتقال بین حساب‌ها و تعامل اشخاص ---------- */
+    var btKey = {};
+    var btRows = curRows("bankTransfers").slice();
+    var btCount = 0;
+    rows(tbls, "TransferList").forEach(function (r) {
+      var date = CORE.toJalaliDate(r.TransferDate) || today || "1300/01/01";
+      var price = Math.round(CORE.num(r.TransferPrice) || 0);
+      var f = bankMap[CORE.intVal(r.BankID1)] || null, t2 = bankMap[CORE.intVal(r.BankID2)] || null;
+      var key = date + "|" + (f || "?") + "|" + (t2 || "?") + "|" + price;
+      if (mode === "merge" && btKey[key]) return;
+      btKey[key] = 1;
+      btRows.push({ id: newId("bt"), date: date, fromBankId: f, toBankId: t2, price: price, desc: r.TransferDesc == null ? null : String(r.TransferDesc), deleted: deleted(r.TransferDeleted) });
+      btCount++;
+    });
+    put("bankTransfers", btRows);
+    stat("bankTransfers", btCount);
+
+    var pdKey = {};
+    var pdRows = curRows("personDealings").slice();
+    var pdCount = 0;
+    rows(tbls, "DealingList").forEach(function (r) {
+      var date = CORE.toJalaliDate(r.DealingDate) || today || "1300/01/01";
+      var p1 = personMap[CORE.intVal(r.PersonID1)] || null, p2 = personMap[CORE.intVal(r.PersonID2)] || null;
+      var price = Math.round(CORE.num(r.DealingPrice) || 0);
+      var key = date + "|" + (p1 || "?") + "|" + (p2 || "?") + "|" + price;
+      if (mode === "merge" && pdKey[key]) return;
+      pdKey[key] = 1;
+      pdRows.push({ id: newId("pd"), date: date, person1Id: p1, person2Id: p2, price: price, desc: r.DealingDesc == null ? null : String(r.DealingDesc), deleted: deleted(r.DealingDeleted) });
+      pdCount++;
+    });
+    put("personDealings", pdRows);
+    stat("personDealings", pdCount);
+
+    /* ---------- تلفن‌ها و یادآوری‌ها ---------- */
+    var tRows = curRows("tells").slice();
+    var tSeen = {}; tRows.forEach(function (r) { tSeen[CORE.normName(r.name) + "|" + CORE.normName(r.phone)] = 1; });
+    var tCount = 0;
+    rows(tbls, "TellList").forEach(function (r) {
+      var nm = CORE.normText(r.TellName);
+      var nk = CORE.normName(r.TellName);
+      if (!nm) return;
+      var key = nm + "|" + CORE.normName(r.TellPhone);
+      if (tSeen[key]) return;
+      tSeen[key] = 1;
+      tRows.push({
+        id: newId("tl"), name: nm,
+        phone: r.TellPhone == null ? null : String(r.TellPhone),
+        mobile: r.TellMobile == null ? null : String(r.TellMobile),
+        fax: r.TellFax == null ? null : String(r.TellFax),
+        desc: null
+      });
+      tCount++;
+    });
+    put("tells", tRows);
+    stat("tells", tCount);
+
+    var rRows = curRows("reminders").slice();
+    var rSeen = {}; rRows.forEach(function (r) { rSeen[CORE.normName(r.date) + "|" + CORE.normName(r.desc)] = 1; });
+    var rCount = 0;
+    rows(tbls, "ReminderList").forEach(function (r) {
+      var date = CORE.toJalaliDate(r.ReminderDate) || today || "1300/01/01";
+      var key = date + "|" + CORE.normName(r.ReminderDesc);
+      if (rSeen[key]) return;
+      rSeen[key] = 1;
+      rRows.push({
+        id: newId("rm"), date: date,
+        desc: r.ReminderDesc == null ? "یادآوری" : String(r.ReminderDesc),
+        number: r.ReminderNumber == null ? null : String(r.ReminderNumber),
+        status: r.ReminderStatus === true || r.ReminderStatus === 1
+      });
+      rCount++;
+    });
+    put("reminders", rRows);
+    stat("reminders", rCount);
+
+    /* ---------- تنظیمات از ItemList (نام/تلفن/آدرس شرکت) ---------- */
+    var setRows = (cur.settings || []).slice();
+    var setSeen = {}; setRows.forEach(function (r) { setSeen[r.key] = 1; });
+    var setCount = 0;
+
+    rows(tbls, "ItemList").forEach(function (r) {
+      var iname = CORE.normName(r.ItemName);
+      var ival = r.ItemValue;
+      if (!iname || ival === null || ival === undefined || ival === "") return;
+      /* نگاشت فقط برای کلیدهای شناخته‌شدهٔ شرکت */
+      var target = null;
+      if (iname === "Name") target = "companyName";
+      else if (iname === "Tel") target = "companyTel";
+      else if (iname === "Address") target = "companyAddress";
+      if (!target) return;
+      if (setSeen[target]) return; /* تنظیم فعلی مقدم است */
+      setSeen[target] = 1;
+      setRows.push({ key: target, value: String(ival) });
+      setCount++;
+    });
+    put("settings", setRows);
+    stat("settings", setCount);
+
+    /* ---------- لاگ‌ها ---------- */
+    var logRows = curRows("logs").slice();
+    var logCount = 0;
+    var adminId = ctx.userId || ((cur.users && cur.users[0]) ? cur.users[0].id : null);
+    rows(tbls, "LogList").forEach(function (r) {
+      var date = CORE.toJalaliDate(r.LogDate) || today || "1300/01/01";
+      var time = "00:00";
+      if (r.LogDate && /^\d{4}-\d{2}-\d{2} (\d{2}):(\d{2})/.test(String(r.LogDate))) {
+        time = String(r.LogDate).slice(11, 16);
+      }
+      logRows.push({
+        id: newId("lg"),
+        date: date, time: time,
+        type: r.LogType == null ? "انتقال" : String(r.LogType),
+        name: r.LogName == null ? "" : String(r.LogName),
+        desc: r.LogDesc == null ? "" : String(r.LogDesc),
+        userId: adminId || "bak_admin"
+      });
+      logCount++;
+    });
+    put("logs", logRows);
+    stat("logs", logCount);
+
+    /* ---------- کاربران و دسترسی‌ها: دست‌نخورده ---------- */
+    put("users", cur.users || []);
+    put("userAccesses", cur.userAccesses || []);
+    if (mode === "replace") {
+      /* کاربر فعلی باید باقی بماند — اگر جداول فعلی خالی بود شناسهٔ لاگ ساختگی می‌ماند */
+    }
+
+    /* خدمات — اپ اصلی جدول خدمت ندارد */
+    put("services", cur.services || []);
+
+    return { tables: out, stats: stats, warnings: warnings, mode: mode };
+  };
+
+  /* ============================================================
+     بخش ۳ — رابط کاربری (فقط در مرورگر)
+     ============================================================ */
+  if (typeof document === "undefined" || !root) {
+    if (typeof module !== "undefined" && module.exports) module.exports = CORE;
+    return;
+  }
+
+  var doc = document;
+
+  function h(tag, style, text) {
+    var e = doc.createElement(tag);
+    if (style) e.style.cssText = style;
+    if (text !== undefined && text !== null) e.textContent = text;
+    return e;
+  }
+
+  function toast(msg, isErr) {
+    try { if (window.AndroidBridge && window.AndroidBridge.toast) { window.AndroidBridge.toast(msg); return; } } catch (e) {}
+    var t = h("div", "position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:" + (isErr ? "#dc2626" : "#111827") + ";color:#fff;padding:9px 16px;border-radius:12px;font-size:13px;z-index:99999;box-shadow:0 8px 24px rgba(0,0,0,.25);max-width:88vw;text-align:center", msg);
+    doc.body.appendChild(t);
+    setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, 4200);
+  }
+
+  /* ذخیرهٔ فایل — مسیر بومی اندروید یا دانلود مرورگر */
+  function saveFile(name, blob) {
+    if (window.AndroidBridge && window.AndroidBridge.saveFile && blob.arrayBuffer) {
+      return blob.arrayBuffer().then(function (buf) {
+        var u8 = new Uint8Array(buf), s = "";
+        for (var i = 0; i < u8.length; i += 32768) {
+          s += String.fromCharCode.apply(null, Array.from(u8.subarray(i, i + 32768)));
+        }
+        window.AndroidBridge.saveFile(name, btoa(s));
+        return true;
+      });
+    }
+    var a = doc.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    doc.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+    return Promise.resolve(true);
+  }
+
+  function api(method, url, body) {
+    var opt = { method: method };
+    if (body !== undefined) {
+      opt.headers = { "Content-Type": "application/json" };
+      opt.body = JSON.stringify(body);
+    }
+    return fetch(url, opt).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) throw new Error(j && j.error ? j.error : "خطا در ارتباط با موتور برنامه");
+        return j;
+      });
+    });
+  }
+
+  /* ---------- پنل پشتیبان‌گیری و بازیابی ---------- */
+  var openSheetEl = null;
+  function closeSheet() {
+    if (openSheetEl && openSheetEl.parentNode) openSheetEl.parentNode.removeChild(openSheetEl);
+    openSheetEl = null;
+  }
+  function openSheet(title, build, wide) {
+    closeSheet();
+    var ov = h("div", "position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:99990;display:flex;align-items:center;justify-content:center;padding:14px");
+    ov.addEventListener("click", function (e) { if (e.target === ov) closeSheet(); });
+    var sheet = h("div", "background:#fff;border-radius:16px;width:" + (wide ? "640px" : "560px") + ";max-width:96vw;max-height:88vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 18px 60px rgba(0,0,0,.3);direction:rtl");
+    var head = h("div", "display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid #e5e7eb;flex:none");
+    head.appendChild(h("div", "font-size:14px;font-weight:700;color:#111827", title));
+    var x = h("button", "border:none;background:transparent;font-size:18px;cursor:pointer;color:#6b7280;padding:2px 6px", "×");
+    x.addEventListener("click", closeSheet);
+    head.appendChild(x);
+    var body = h("div", "flex:1;overflow:auto;padding:14px 16px");
+    var foot = h("div", "display:flex;gap:8px;justify-content:flex-start;padding:10px 16px;border-top:1px solid #e5e7eb;flex:none;background:#fafafa");
+    sheet.appendChild(head); sheet.appendChild(body); sheet.appendChild(foot);
+    ov.appendChild(sheet);
+    doc.body.appendChild(ov);
+    openSheetEl = ov;
+    build(body, foot);
+    return { body: body, foot: foot, close: closeSheet };
+  }
+
+  var BTN = "border:1px solid #e5e7eb;background:#fff;color:#111827;border-radius:10px;padding:8px 14px;font-size:13px;cursor:pointer";
+  var BTN_P = "border:1px solid #2563eb;background:#2563eb;color:#fff;border-radius:10px;padding:8px 14px;font-size:13px;cursor:pointer";
+
+  function btn(foot, label, primary, onClick) {
+    var b = h("button", primary ? BTN_P : BTN, label);
+    b.type = "button";
+    b.addEventListener("click", onClick);
+    foot.appendChild(b);
+    return b;
+  }
+
+  function card(container, titleText, descText) {
+    var c = h("div", "border:1px solid #e5e7eb;border-radius:14px;padding:14px;margin:0 0 12px 0;background:#fff");
+    c.appendChild(h("div", "font-size:13px;font-weight:700;color:#111827;margin:0 0 4px 0", titleText));
+    c.appendChild(h("div", "font-size:11.5px;color:#6b7280;line-height:1.7;margin:0 0 10px 0", descText));
+    container.appendChild(c);
+    return c;
+  }
+
+  function primaryBtn(container, label, onClick) {
+    var b = h("button", BTN_P + ";width:100%", label);
+    b.type = "button";
+    b.addEventListener("click", function () {
+      if (b.getAttribute("data-busy")) return;
+      b.setAttribute("data-busy", "1");
+      b.textContent = "لطفاً صبور باشید…";
+      Promise.resolve().then(onClick).then(function () {
+        b.removeAttribute("data-busy");
+        b.textContent = label;
+      }).catch(function (e) {
+        b.removeAttribute("data-busy");
+        b.textContent = label;
+        toast((e && e.message) ? e.message : "عملیات ناموفق بود", true);
+      });
+    });
+    container.appendChild(b);
+    return b;
+  }
+
+  function todayJalaliStr() {
+    try {
+      var p = new Intl.DateTimeFormat("en-US-u-ca-persian", { year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+      var a = String(p).split("/");
+      return a[2].replace(/[^0-9]/g, "") + "/" + a[0] + "/" + a[1];
+    } catch (e) { return null; }
+  }
+
+  /* شمارندهٔ فارسی */
+  function faNum(n) {
+    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, "٬");
+  }
+
+  /* ورودی فایل پنهان */
+  function pickFile(accept, onPick) {
+    var inp = doc.createElement("input");
+    inp.type = "file";
+    inp.accept = accept;
+    inp.style.display = "none";
+    doc.body.appendChild(inp);
+    inp.addEventListener("change", function () {
+      var f = inp.files && inp.files[0];
+      doc.body.removeChild(inp);
+      if (f) onPick(f);
+    });
+    inp.click();
+  }
+
+  function readAsArrayBuffer(file) {
+    return new Promise(function (res, rej) {
+      var fr = new FileReader();
+      fr.onload = function () { res(fr.result); };
+      fr.onerror = function () { rej(new Error("خواندن فایل ناموفق بود")); };
+      fr.readAsArrayBuffer(file);
+    });
+  }
+  function readAsText(file) {
+    return new Promise(function (res, rej) {
+      var fr = new FileReader();
+      fr.onload = function () { res(fr.result); };
+      fr.onerror = function () { rej(new Error("خواندن فایل ناموفق بود")); };
+      fr.readAsText(file);
+    });
+  }
+
+  /* ---------- پیش‌نمایش و اجرای انتقال ---------- */
+  function showBakPreview(parsed, fileName) {
+    var res = CORE.mapBak(parsed.tables, { mode: "replace" }, { today: todayJalaliStr(), current: null });
+    var labels = [
+      ["persons", "اشخاص (مشتری/فروشنده)"],
+      ["products", "کالاها و خدمات"],
+      ["invoices", "فاکتورها (فروش/خرید/برگشتی)"],
+      ["invoiceItems", "ردیف فاکتورها"],
+      ["storeDocs", "اسناد انبار"],
+      ["storeDocItems", "ردیف اسناد انبار"],
+      ["financeDocs", "اسناد مالی (دریافت/پرداخت/هزینه/…)"],
+      ["checks", "چک‌ها"],
+      ["banks", "صندوق‌ها و حساب‌های بانکی"],
+      ["checkbooks", "دفترهای چک"],
+      ["bankTransfers", "انتقال بین حساب‌ها"],
+      ["personDealings", "تعامل بین اشخاص"],
+      ["commissions", "پورسانت بازاریابان"],
+      ["formulas", "فرمول‌ها و قواعد تفکیک"],
+      ["storeProducts", "موجودی انبار"],
+      ["personGroups", "گروه اشخاص"],
+      ["productGroups", "گروه و زیرگروه کالا"],
+      ["units", "واحدهای شمارش"],
+      ["costTypes", "عناوین هزینه"],
+      ["incomeTypes", "عناوین درآمد"],
+      ["assets", "دارایی‌ها"],
+      ["tells", "دفترچه تلفن"],
+      ["reminders", "یادآوری‌ها"],
+      ["logs", "تاریخچه عملیات"]
+    ];
+    openSheet("بازیابی از فایل «" + fileName + "»", function (body, foot) {
+      body.appendChild(h("div", "font-size:12px;color:#374151;margin:0 0 10px 0;line-height:1.8",
+        "این فایل پشتیبان با موفقیت خوانده شد. اطلاعات زیر شناسایی و آمادهٔ انتقال است:"));
+      var list = h("div", "border:1px solid #e5e7eb;border-radius:12px;overflow:hidden;margin:0 0 12px 0");
+      var any = false;
+      labels.forEach(function (pair) {
+        var n = res.stats[pair[0]] || 0;
+        if (!n) return;
+        any = true;
+        var row = h("div", "display:flex;justify-content:space-between;padding:7px 12px;border-bottom:1px solid #f1f5f9;font-size:12.5px");
+        row.appendChild(h("span", "color:#111827", pair[1]));
+        row.appendChild(h("span", "color:#2563eb;font-weight:700", faNum(n)));
+        list.appendChild(row);
+      });
+      if (!any) {
+        body.appendChild(h("div", "font-size:12.5px;color:#dc2626;margin:0 0 10px 0", "در این فایل هیچ دادهٔ قابل انتقالی پیدا نشد."));
+      } else {
+        body.appendChild(list);
+      }
+      /* انتخاب حالت */
+      var modeWrap = h("div", "margin:0 0 6px 0");
+      modeWrap.appendChild(h("div", "font-size:12.5px;font-weight:700;color:#111827;margin:0 0 6px 0", "روش انتقال:"));
+      var modeVal = "replace";
+      function mkRadio(label, desc, val) {
+        var w = h("label", "display:flex;gap:8px;align-items:flex-start;padding:9px 10px;border:1px solid #e5e7eb;border-radius:10px;margin:0 0 6px 0;cursor:pointer;background:#f9fafb");
+        var r = doc.createElement("input");
+        r.type = "radio"; r.name = "zenbak-mode"; r.value = val; r.checked = val === modeVal;
+        r.style.cssText = "width:16px;height:16px;margin-top:2px;accent-color:#2563eb;flex:none";
+        r.addEventListener("change", function () { if (r.checked) modeVal = val; });
+        var tx = h("div", "flex:1");
+        tx.appendChild(h("div", "font-size:12.5px;color:#111827", label));
+        tx.appendChild(h("div", "font-size:11px;color:#6b7280;margin-top:2px;line-height:1.6", desc));
+        w.appendChild(r); w.appendChild(tx);
+        modeWrap.appendChild(w);
+        return w;
+      }
+      mkRadio("جایگزینی کامل اطلاعات", "اطلاعات فعلی برنامه پاک می‌شود و فقط اطلاعات این فایل ثبت می‌گردد؛ کاربران و تنظیمات فعلی باقی می‌مانند.", "replace");
+      mkRadio("ادغام با اطلاعات فعلی", "رکوردهای تکراری (هم‌نام/هم‌شماره) نادیده گرفته می‌شوند و بقیه به داده‌های فعلی اضافه می‌شود.", "merge");
+      body.appendChild(modeWrap);
+      body.appendChild(h("div", "font-size:11px;color:#9ca3af;line-height:1.7;margin:6px 0 0 0",
+        "پیشنهاد: پیش از ادامه، از اطلاعات فعلی برنامه یک نسخهٔ پشتیبان JSON تهیه کنید."));
+
+      btn(foot, "انصراف", false, function () { closeSheet(); });
+      var go = null;
+      if (any) {
+        go = btn(foot, "شروع انتقال اطلاعات", true, function () {
+          runImport(parsed, modeVal, fileName);
+        });
+      }
+    }, true);
+  }
+
+  function runImport(parsed, mode, fileName) {
+    closeSheet();
+    var busy = h("div", "position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:99995;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px");
+    var box = h("div", "background:#fff;border-radius:14px;padding:18px 22px;text-align:center;max-width:88vw");
+    box.appendChild(h("div", "font-size:13.5px;font-weight:700;color:#111827", "در حال انتقال اطلاعات…"));
+    box.appendChild(h("div", "font-size:12px;color:#6b7280;margin-top:6px", "این عملیات بسته به حجم اطلاعات ممکن است چند دقیقه طول بکشد؛ برنامه را نبندید."));
+    busy.appendChild(box);
+    doc.body.appendChild(busy);
+
+    var steps = [];
+    steps.push(function () { return api("GET", "/api/backup"); });
+    steps.push(function (current) {
+      var ctx = {
+        today: todayJalaliStr(),
+        current: mode === "merge" ? current.tables : { users: current.tables.users, userAccesses: current.tables.userAccesses, settings: current.tables.settings, services: current.tables.services, logs: current.tables.logs },
+        userId: current && current.tables && current.tables.users && current.tables.users[0] ? current.tables.users[0].id : null
+      };
+      if (mode === "merge") {
+        /* شناسهٔ کاربر جاری برای لاگ‌ها — کاربر admin یا اولین کاربر */
+        ctx.userId = (current.tables.users || []).filter(function (u) { return u.role === "admin"; })[0] ? (current.tables.users.filter(function (u) { return u.role === "admin"; })[0].id) : ctx.userId;
+      }
+      var res = CORE.mapBak(parsed.tables, { mode: mode }, ctx);
+      var tables = res.tables;
+      /* در حالت جایگزینی، کاربران/دسترسی/تنظیمات فعلی حفظ می‌شوند */
+      tables.users = current.tables.users || [];
+      tables.userAccesses = current.tables.userAccesses || [];
+      tables.settings = res.tables.settings;
+      tables.services = current.tables.services || [];
+      return api("POST", "/api/backup", { tables: tables }).then(function () { return res; });
+    });
+
+    var p = steps[0]();
+    for (var i = 1; i < steps.length; i++) (function (fn) { p = p.then(fn); })(steps[i]);
+    p.then(function (res) {
+      if (busy.parentNode) busy.parentNode.removeChild(busy);
+      var s = res.stats;
+      var parts = [];
+      if (s.persons) parts.push(faNum(s.persons) + " شخص");
+      if (s.products) parts.push(faNum(s.products) + " کالا");
+      if (s.invoices) parts.push(faNum(s.invoices) + " فاکتور");
+      if (s.storeDocs) parts.push(faNum(s.storeDocs) + " سند انبار");
+      if (s.financeDocs) parts.push(faNum(s.financeDocs) + " سند مالی");
+      if (s.checks) parts.push(faNum(s.checks) + " چک");
+      if (s.banks) parts.push(faNum(s.banks) + " حساب");
+      if (!parts.length) parts.push("بدون رکورد جدید");
+      toast("انتقال کامل شد: " + parts.join("، "));
+      setTimeout(function () { location.reload(); }, 1600);
+    }).catch(function (e) {
+      if (busy.parentNode) busy.parentNode.removeChild(busy);
+      toast("خطا در انتقال: " + (e && e.message ? e.message : "نامعلوم"), true);
+    });
+  }
+
+  /* ---------- نصب پنل در تب پشتیبان‌گیری تنظیمات ---------- */
+  root.zenBakMount = function (container) {
+    while (container.firstChild) container.removeChild(container.firstChild);
+
+    var intro = h("div", "font-size:12px;color:#6b7280;margin:0 0 12px 0;line-height:1.8",
+      "پشتیبان‌گیری از همهٔ اطلاعات برنامه به‌صورت فایل JSON، بازیابی آن، و همچنین بازیابی مستقیم فایل پشتیبان (.bak) نرم‌افزار حسابداری آسان پلاس با تبدیل کامل ساختار داده‌ها.");
+
+    /* کارت پشتیبان JSON */
+    var c1 = card(container, "تهیهٔ نسخهٔ پشتیبان (JSON)", "همهٔ اطلاعات فعلی — اشخاص، کالاها، فاکتورها، اسناد انبار و مالی، چک‌ها و… — در یک فایل ذخیره می‌شود.");
+    primaryBtn(c1, "تهیهٔ فایل پشتیبان و ذخیره", function () {
+      return api("GET", "/api/backup").then(function (j) {
+        var now = new Date();
+        var stamp = todayJalaliStr() || now.getFullYear() + "-" + (now.getMonth() + 1) + "-" + now.getDate();
+        var blob = new Blob([JSON.stringify({ version: 1, backupTime: j.backupTime || null, tables: j.tables }, null, 1)], { type: "application/json" });
+        return saveFile("zenbalance-backup-" + stamp.replace(/\//g, "-") + ".json", blob).then(function () {
+          toast("فایل پشتیبان ذخیره شد");
+        });
+      });
+    });
+
+    /* کارت بازیابی JSON */
+    var c2 = card(container, "بازیابی از نسخهٔ پشتیبان JSON", "فایل پشتیبان خود برنامه را بازمی‌گرداند؛ اطلاعات فعلی با محتوای فایل جایگزین می‌شود (کاربران و تنظیمات فعلی می‌مانند).");
+    primaryBtn(c2, "انتخاب فایل پشتیبان JSON", function () {
+      return new Promise(function (resolve) {
+        pickFile(".json,application/json", function (f) {
+          readAsText(f).then(function (txt) {
+            var j;
+            try { j = JSON.parse(txt); } catch (e) { throw new Error("فایل JSON معتبر نیست"); }
+            var tables = j.tables || j;
+            if (!tables || !Array.isArray(tables.users)) throw new Error("ساختار فایل پشتیبان صحیح نیست");
+            return api("POST", "/api/backup", { tables: tables }).then(function () {
+              toast("بازیابی انجام شد — در حال بارگذاری مجدد…");
+              setTimeout(function () { location.reload(); }, 1400);
+            });
+          }).catch(function (e) {
+            toast((e && e.message) || "خطا در بازیابی", true);
+            resolve(null);
+          });
+        });
+        resolve(null);
+      });
+    });
+
+    /* کارت بازیابی .bak اپ دیگر */
+    var c3 = card(container, "بازیابی از فایل .bak (حسابداری آسان پلاس)",
+      "فایل پشتیبان نرم‌افزار دیگر را انتخاب کنید؛ تمام جدول‌ها — اشخاص، کالاها، فاکتورهای فروش و خرید و برگشتی، اسناد انبار و امور مالی، چک‌ها، بانک‌ها، فرمول‌ها و موجودی — خوانده و به ساختار همین برنامه تبدیل می‌شود.");
+    var hint = h("div", "font-size:11px;color:#9ca3af;line-height:1.7;margin:8px 0 0 0",
+      "فایل پشتیبان این نرم‌افزار معمولاً با پسوند bak. ذخیره می‌شود و در واقع یک پایگاه‌دادهٔ Access است؛ خواندن آن کاملاً داخل همین صفحه و بدون ارسال به هیچ سروری انجام می‌شود.");
+    c3.appendChild(hint);
+    primaryBtn(c3, "انتخاب فایل .bak و شروع تبدیل", function () {
+      return new Promise(function (resolve) {
+        pickFile(".bak,.mdb,.accdb,application/octet-stream", function (f) {
+          Promise.resolve().then(function () {
+            if (!root.zenMdb || !root.zenMdb.parse) throw new Error("موتور خواندن پایگاه‌داده بارگذاری نشده است");
+            return readAsArrayBuffer(f);
+          }).then(function (buf) {
+            var parsed = root.zenMdb.parse(buf);
+            showBakPreview(parsed, f.name);
+            resolve(null);
+          }).catch(function (e) {
+            var msg = e && e.message ? e.message : "خواندن فایل ناموفق بود";
+            if (msg.indexOf("امضا") >= 0) msg = "این فایل یک پایگاه‌دادهٔ Access نیست — فایل پشتیبان (.bak) را از نرم‌افزار مبدأ تهیه کنید";
+            toast(msg, true);
+            resolve(null);
+          });
+        });
+        resolve(null);
+      });
+    });
+
+    container.insertBefore(intro, container.firstChild);
+  };
+
+})(typeof window !== "undefined" ? window : globalThis);

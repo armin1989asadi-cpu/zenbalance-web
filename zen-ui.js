@@ -3758,7 +3758,14 @@
         else if (key === "ai") renderAi();
         else if (key === "cx") renderCx();
         else if (key === "users") renderHostTab("کاربران", "مدیریت کاربران برنامه: افزودن کاربر، تعیین نقش و سطح دسترسی هر بخش، ویرایش یا حذف کاربر.");
-        else if (key === "backup") renderHostTab("پشتیبان‌گیری و بازیابی", "تهیهٔ نسخهٔ پشتیبان از دیتابیس و بازیابی اطلاعات در زمان نیاز.");
+        else if (key === "backup") {
+          if (typeof window.zenBakMount === "function") {
+            while (content.firstChild) content.removeChild(content.firstChild);
+            window.zenBakMount(content);
+          } else {
+            renderHostTab("پشتیبان‌گیری و بازیابی", "تهیهٔ نسخهٔ پشتیبان از دیتابیس و بازیابی اطلاعات در زمان نیاز.");
+          }
+        }
         else if (key === "password") renderHostTab("تغییر رمز عبور", "تغییر رمز ورود کاربر جاری برای حفظ امنیت حساب.");
         else if (key === "history") renderHostTab("تاریخچه عملیات", "مشاهدهٔ گردش عملیات: ثبت، ویرایش و حذف اسناد به تفکیک کاربر و زمان.");
       }
