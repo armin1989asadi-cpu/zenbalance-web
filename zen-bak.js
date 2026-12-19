@@ -1,15 +1,21 @@
-/* zen-bak — بازیابی اطلاعات از فایل پشتیبان (.bak) نرم‌افزار «حسابداری آسان پلاس»
+/* zen-bak — پشتیبان‌گیری و بازیابی فقط از طریق فایل .bak
  * =====================================================================
- * فایل .bak این نرم‌افزار در واقع همان DB.mdb با فرمت Access Jet 4 است.
- * این ماژول با موتور zen-mdb (پارسر Jet 4) جدول‌ها را می‌خواند و با نگاشت
- * کامل به ساختار Zenbalance تبدیل و از طریق API محلی خود برنامه (fetch
- * رهگیری‌شده /api/backup) در دیتابیس برنامه ثبت می‌کند.
+ * دو نوع فایل .bak پشتیبانی می‌شود:
+ *   ۱) نسخهٔ پشتیبان خود برنامه (فایل متنی با امضای ZENBAK1) — بازیابی
+ *      کامل و سریع از طریق API محلی برنامه (/api/backup).
+ *   ۲) فایل پشتیبان (.bak) برنامهٔ مبدأ که در واقع همان DB.mdb با فرمت
+ *      Access Jet 4 است؛ این ماژول با موتور zen-mdb (پارسر Jet 4)
+ *      جدول‌ها را می‌خواند و با نگاشت کامل به ساختار Zenbalance تبدیل
+ *      و ثبت می‌کند.
  *
- * دو حالت انتقال:
+ * دو حالت انتقال برای نوع دوم:
  *   • جایگزینی کامل — اطلاعات فعلی پاک و فقط داده‌های فایل .bak ثبت می‌شود
  *     (کاربران و تنظیمات فعلی دست‌نخورده می‌مانند).
  *   • ادغام — رکوردهای تکراری (با کلید طبیعی هر جدول) نادیده گرفته می‌شوند
  *     و بقیه به اطلاعات فعلی اضافه می‌شود.
+ *
+ * بازیابی از فایل JSON به‌کلی حذف شده است — تنها راهِ پشتیبان‌گیری و
+ * بازیابی در برنامه، فایل .bak است.
  *
  * بخش خالص (بدون DOM) روی zenBakCore منتشر می‌شود تا در تست Node قابل اجرا باشد.
  */
@@ -1170,6 +1176,63 @@
   };
 
   /* ============================================================
+     بخش ۲٫۵ — تشخیص نوع فایل .bak (خالص — در Node هم قابل اجرا)
+     امضای نسخهٔ پشتیبان خود برنامه: بایت‌های «ZENBAK1\n» در ابتدای فایل
+     (یا فایل‌های قدیمی متنی JSON با همان ساختار) — در غیر این صورت اگر
+     امضای پایگاه‌دادهٔ Access (Standard Jet DB / Standard ACE DB) بود،
+     نوع دوم است؛ هیچ نوع دیگری پذیرفته نمی‌شود.
+     ============================================================ */
+  var ZENBAK_MAGIC = [0x5A, 0x45, 0x4E, 0x42, 0x41, 0x4B, 0x31, 0x0A]; /* ZENBAK1\n */
+
+  function latin1At(u8, off, len) {
+    var s = "";
+    for (var i = off; i < off + len && i < u8.length; i++) s += String.fromCharCode(u8[i]);
+    return s;
+  }
+
+  function zenBakDetect(buf) {
+    var u8 = new Uint8Array(buf);
+    var hasMagic = u8.length > ZENBAK_MAGIC.length;
+    if (hasMagic) {
+      for (var i = 0; i < ZENBAK_MAGIC.length; i++) {
+        if (u8[i] !== ZENBAK_MAGIC[i]) { hasMagic = false; break; }
+      }
+    }
+    function tryZenbak(from) {
+      try {
+        var txt = "";
+        if (typeof TextDecoder === "function") {
+          txt = new TextDecoder("utf-8").decode(new Uint8Array(u8.buffer, u8.byteOffset + from, u8.length - from));
+        } else {
+          txt = decodeURIComponent(escape(latin1At(u8, from, u8.length - from)));
+        }
+        var j = JSON.parse(txt);
+        if (j && j.tables && Array.isArray(j.tables.users)) return { type: "zenbak", tables: j.tables };
+      } catch (e) {}
+      return null;
+    }
+    if (hasMagic) {
+      var z = tryZenbak(ZENBAK_MAGIC.length);
+      if (z) return z;
+      return null;
+    }
+    /* فایل‌های متنی قدیمی (بدون امضا) — فقط اگر JSON معتبر خود برنامه باشد */
+    if (u8.length && (u8[0] === 0x7B || u8[0] === 0xEF)) {
+      var z2 = tryZenbak(u8[0] === 0xEF ? 3 : 0); /* BOM */
+      if (z2) return z2;
+      return null;
+    }
+    /* امضای پایگاه‌دادهٔ Access — Jet 4 / ACE */
+    var sig4 = latin1At(u8, 4, 15), sig0 = latin1At(u8, 0, 15);
+    if (/^Standard (Jet DB|ACE DB)/.test(sig4) || /^Standard (Jet DB|ACE DB)/.test(sig0)) {
+      return { type: "mdb" };
+    }
+    return null;
+  }
+  CORE.zenBakDetect = zenBakDetect;
+  root.zenBakDetect = zenBakDetect;
+
+  /* ============================================================
      بخش ۳ — رابط کاربری (فقط در مرورگر)
      ============================================================ */
   if (typeof document === "undefined" || !root) {
@@ -1330,15 +1393,6 @@
       fr.readAsArrayBuffer(file);
     });
   }
-  function readAsText(file) {
-    return new Promise(function (res, rej) {
-      var fr = new FileReader();
-      fr.onload = function () { res(fr.result); };
-      fr.onerror = function () { rej(new Error("خواندن فایل ناموفق بود")); };
-      fr.readAsText(file);
-    });
-  }
-
   /* ---------- پیش‌نمایش و اجرای انتقال ---------- */
   function showBakPreview(parsed, fileName) {
     var res = CORE.mapBak(parsed.tables, { mode: "replace" }, { today: todayJalaliStr(), current: null });
@@ -1408,7 +1462,7 @@
       mkRadio("ادغام با اطلاعات فعلی", "رکوردهای تکراری (هم‌نام/هم‌شماره) نادیده گرفته می‌شوند و بقیه به داده‌های فعلی اضافه می‌شود.", "merge");
       body.appendChild(modeWrap);
       body.appendChild(h("div", "font-size:11px;color:#9ca3af;line-height:1.7;margin:6px 0 0 0",
-        "پیشنهاد: پیش از ادامه، از اطلاعات فعلی برنامه یک نسخهٔ پشتیبان JSON تهیه کنید."));
+        "پیشنهاد: پیش از ادامه، از اطلاعات فعلی برنامه یک نسخهٔ پشتیبان .bak تهیه کنید."));
 
       btn(foot, "انصراف", false, function () { closeSheet(); });
       var go = null;
@@ -1473,68 +1527,78 @@
     });
   }
 
-  /* ---------- نصب پنل در تب پشتیبان‌گیری تنظیمات ---------- */
+  /* بازیابی نسخهٔ پشتیبان خود برنامه — جایگزینی کامل از طریق /api/backup */
+  function restoreZenbak(tables, fileName) {
+    var busy = h("div", "position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:99995;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px");
+    var box = h("div", "background:#fff;border-radius:14px;padding:18px 22px;text-align:center;max-width:88vw");
+    box.appendChild(h("div", "font-size:13.5px;font-weight:700;color:#111827", "در حال بازیابی اطلاعات…"));
+    box.appendChild(h("div", "font-size:12px;color:#6b7280;margin-top:6px", "این عملیات ممکن است چند دقیقه طول بکشد؛ برنامه را نبندید."));
+    busy.appendChild(box);
+    doc.body.appendChild(busy);
+    return api("POST", "/api/backup", { tables: tables }).then(function () {
+      if (busy.parentNode) busy.parentNode.removeChild(busy);
+      toast("بازیابی از «" + fileName + "» کامل شد — در حال بارگذاری مجدد…");
+      setTimeout(function () { location.reload(); }, 1500);
+    }).catch(function (e) {
+      if (busy.parentNode) busy.parentNode.removeChild(busy);
+      throw e;
+    });
+  }
+
+  /* ---------- نصب پنل در تب پشتیبان‌گیری تنظیمات ----------
+   * تنها روش پشتیبان‌گیری و بازیابی در برنامه: فایل .bak
+   * (هم نسخهٔ پشتیبان خود برنامه و هم پایگاه‌دادهٔ Access برنامهٔ مبدأ) */
   root.zenBakMount = function (container) {
     while (container.firstChild) container.removeChild(container.firstChild);
 
     var intro = h("div", "font-size:12px;color:#6b7280;margin:0 0 12px 0;line-height:1.8",
-      "پشتیبان‌گیری از همهٔ اطلاعات برنامه به‌صورت فایل JSON، بازیابی آن، و همچنین بازیابی مستقیم فایل پشتیبان (.bak) نرم‌افزار حسابداری آسان پلاس با تبدیل کامل ساختار داده‌ها.");
+      "پشتیبان‌گیری و بازیابی اطلاعات فقط از طریق فایل .bak انجام می‌شود: تهیهٔ نسخهٔ پشتیبان از همهٔ اطلاعات برنامه، بازیابی آن، و همچنین بازیابی مستقیم فایل پشتیبان (.bak) برنامهٔ مبدأ با تبدیل کامل ساختار داده‌ها. نوع فایل به‌طور خودکار تشخیص داده می‌شود.");
 
-    /* کارت پشتیبان JSON */
-    var c1 = card(container, "تهیهٔ نسخهٔ پشتیبان (JSON)", "همهٔ اطلاعات فعلی — اشخاص، کالاها، فاکتورها، اسناد انبار و مالی، چک‌ها و… — در یک فایل ذخیره می‌شود.");
-    primaryBtn(c1, "تهیهٔ فایل پشتیبان و ذخیره", function () {
+    /* کارت تهیهٔ نسخهٔ پشتیبان .bak */
+    var c1 = card(container, "تهیهٔ نسخهٔ پشتیبان (.bak)",
+      "همهٔ اطلاعات فعلی — اشخاص، کالاها، فاکتورها، اسناد انبار و مالی، چک‌ها و… — در یک فایل .bak ذخیره می‌شود که فقط با همین برنامه قابل بازیابی است.");
+    primaryBtn(c1, "تهیهٔ فایل پشتیبان .bak و ذخیره", function () {
       return api("GET", "/api/backup").then(function (j) {
         var now = new Date();
         var stamp = todayJalaliStr() || now.getFullYear() + "-" + (now.getMonth() + 1) + "-" + now.getDate();
-        var blob = new Blob([JSON.stringify({ version: 1, backupTime: j.backupTime || null, tables: j.tables }, null, 1)], { type: "application/json" });
-        return saveFile("zenbalance-backup-" + stamp.replace(/\//g, "-") + ".json", blob).then(function () {
-          toast("فایل پشتیبان ذخیره شد");
+        var payload = JSON.stringify({ version: 1, backupTime: j.backupTime || null, tables: j.tables }, null, 1);
+        var blob = new Blob([ZENBAK_MAGIC.map(function (b) { return String.fromCharCode(b); }).join(""), payload], { type: "application/octet-stream" });
+        return saveFile("zenbalance-backup-" + stamp.replace(/\//g, "-") + ".bak", blob).then(function () {
+          toast("فایل پشتیبان .bak ذخیره شد");
         });
       });
     });
 
-    /* کارت بازیابی JSON */
-    var c2 = card(container, "بازیابی از نسخهٔ پشتیبان JSON", "فایل پشتیبان خود برنامه را بازمی‌گرداند؛ اطلاعات فعلی با محتوای فایل جایگزین می‌شود (کاربران و تنظیمات فعلی می‌مانند).");
-    primaryBtn(c2, "انتخاب فایل پشتیبان JSON", function () {
-      return new Promise(function (resolve) {
-        pickFile(".json,application/json", function (f) {
-          readAsText(f).then(function (txt) {
-            var j;
-            try { j = JSON.parse(txt); } catch (e) { throw new Error("فایل JSON معتبر نیست"); }
-            var tables = j.tables || j;
-            if (!tables || !Array.isArray(tables.users)) throw new Error("ساختار فایل پشتیبان صحیح نیست");
-            return api("POST", "/api/backup", { tables: tables }).then(function () {
-              toast("بازیابی انجام شد — در حال بارگذاری مجدد…");
-              setTimeout(function () { location.reload(); }, 1400);
-            });
-          }).catch(function (e) {
-            toast((e && e.message) || "خطا در بازیابی", true);
-            resolve(null);
-          });
-        });
-        resolve(null);
-      });
-    });
-
-    /* کارت بازیابی .bak اپ دیگر */
-    var c3 = card(container, "بازیابی از فایل .bak (حسابداری آسان پلاس)",
-      "فایل پشتیبان نرم‌افزار دیگر را انتخاب کنید؛ تمام جدول‌ها — اشخاص، کالاها، فاکتورهای فروش و خرید و برگشتی، اسناد انبار و امور مالی، چک‌ها، بانک‌ها، فرمول‌ها و موجودی — خوانده و به ساختار همین برنامه تبدیل می‌شود.");
+    /* کارت بازیابی .bak — تشخیص خودکار نوع فایل */
+    var c2 = card(container, "بازیابی از فایل .bak",
+      "فایل پشتیبان .bak را انتخاب کنید — نسخهٔ پشتیبان خود برنامه به‌طور کامل بازیابی می‌شود و فایل پایگاه‌دادهٔ Access برنامهٔ مبدأ با تبدیل کامل جدول‌ها (اشخاص، کالاها، فاکتورهای فروش و خرید و برگشتی، اسناد انبار و امور مالی، چک‌ها، بانک‌ها، فرمول‌ها و موجودی) وارد همین برنامه می‌شود.");
     var hint = h("div", "font-size:11px;color:#9ca3af;line-height:1.7;margin:8px 0 0 0",
-      "فایل پشتیبان این نرم‌افزار معمولاً با پسوند bak. ذخیره می‌شود و در واقع یک پایگاه‌دادهٔ Access است؛ خواندن آن کاملاً داخل همین صفحه و بدون ارسال به هیچ سروری انجام می‌شود.");
-    c3.appendChild(hint);
-    primaryBtn(c3, "انتخاب فایل .bak و شروع تبدیل", function () {
+      "خواندن فایل کاملاً داخل همین صفحه و بدون ارسال به هیچ سروری انجام می‌شود؛ فایل‌های غیر از نسخهٔ پشتیبان معتبر .bak پذیرفته نمی‌شوند.");
+    c2.appendChild(hint);
+    primaryBtn(c2, "انتخاب فایل .bak و بازیابی", function () {
       return new Promise(function (resolve) {
         pickFile(".bak,.mdb,.accdb,application/octet-stream", function (f) {
           Promise.resolve().then(function () {
-            if (!root.zenMdb || !root.zenMdb.parse) throw new Error("موتور خواندن پایگاه‌داده بارگذاری نشده است");
             return readAsArrayBuffer(f);
           }).then(function (buf) {
-            var parsed = root.zenMdb.parse(buf);
-            showBakPreview(parsed, f.name);
-            resolve(null);
+            var det = null;
+            try { det = root.zenBakDetect(buf); } catch (e) { det = null; }
+            if (det && det.type === "zenbak") {
+              return restoreZenbak(det.tables, f.name);
+            }
+            if (det && det.type === "mdb") {
+              if (!root.zenMdb || !root.zenMdb.parse) throw new Error("موتور خواندن پایگاه‌داده بارگذاری نشده است");
+              var parsed = root.zenMdb.parse(buf);
+              showBakPreview(parsed, f.name);
+              resolve(null);
+              return null;
+            }
+            throw new Error("این فایل یک نسخهٔ پشتیبان معتبر .bak نیست — بازیابی فقط از طریق فایل .bak انجام می‌شود");
+          }).then(function (r) {
+            resolve(r);
           }).catch(function (e) {
             var msg = e && e.message ? e.message : "خواندن فایل ناموفق بود";
-            if (msg.indexOf("امضا") >= 0) msg = "این فایل یک پایگاه‌دادهٔ Access نیست — فایل پشتیبان (.bak) را از نرم‌افزار مبدأ تهیه کنید";
+            if (msg.indexOf("امضا") >= 0) msg = "این فایل یک نسخهٔ پشتیبان معتبر .bak نیست — فایل پشتیبان (.bak) را از برنامهٔ مبدأ تهیه کنید";
             toast(msg, true);
             resolve(null);
           });
