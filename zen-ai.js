@@ -385,6 +385,9 @@
         continue;
       }
       if (p && typeof p.text === "string") { parts.push({ text: p.text }); continue; }
+      /* functionCall/functionResponse و امضای تفکر باید در تاریخچه بمانند —
+         بازپخش Function Calling چندمرحله‌ای بدون آن‌ها خطای ۴۰۰ می‌دهد */
+      if (p && (p.functionCall || p.functionResponse || p.function_call || p.function_response || p.thoughtSignature || p.thought_signature)) { parts.push(p); continue; }
       if (p && p.zen_badge) { parts.push({ zen_badge: p.zen_badge }); }
     }
     return { role: role, parts: parts };
@@ -425,6 +428,9 @@
         turns[k].parts = newParts;
       }
     }
+    /* total پس از برش از نو جمع می‌شود — مقدار کهنه نوبت‌های مفید را حذف می‌کرد */
+    total = 0;
+    for (k = 0; k < turns.length; k++) total += turnTextLen(turns[k]);
     while (total > HISTORY_MAX_CHARS && turns.length > 1) {
       total -= turnTextLen(turns[0]);
       turns.shift();
@@ -784,7 +790,8 @@
             aborter: aborter,
             profile: profile,
             abortedBy: function () { return abortedBy; },
-            cleanup: function () { clearTimeout(hardTimer); if (ext && onExt) ext.removeEventListener("abort", onExt); }
+            cleanup: function () { clearTimeout(hardTimer); if (ext && onExt) ext.removeEventListener("abort", onExt); },
+            clearHard: function () { clearTimeout(hardTimer); } /* پس از اولین تکهٔ استریم — ددلاین سخت به idle واگذار می‌شود */
           };
         }, function (err) {
           clearTimeout(headerTimer); clearTimeout(hardTimer);
@@ -913,8 +920,7 @@
   };
   Z.clearKey = function () {
     return Vault.remove().then(function (ok) {
-      state.hasKey = !(ok === true);
-      state.hasKey = false;
+      state.hasKey = false; /* انتساب قبلی بی‌درنگ بازنویسی می‌شد — کد مرده حذف شد */
       invalidateTest(); emit();
       return ok === true;
     });
@@ -1215,10 +1221,10 @@
     });
   };
 
-  /* خروجی JSON قطعی کوتاه — temperature=0، responseMimeType=json، سقف توکن ۶۴..۵۱۲ (§9) */
+  /* خروجی JSON قطعی کوتاه — temperature=0، responseMimeType=json، خروجی با parse-check اعتبارسنجی می‌شود */
   Z.generateShortJsonText = function (prompt, opts) {
     opts = opts || {};
-    var maxTok = Math.min(512, Math.max(64, parseInt(opts.maxOutputTokens, 10) || 256));
+    var maxTok = Math.min(2048, Math.max(64, parseInt(opts.maxOutputTokens, 10) || 256)); /* سقف ۵۱۲ JSON چندردیفی را وسط آبجکت می‌برید */
     return Z.generateContent({
       message: String(prompt || ""),
       system: opts.system || "",
@@ -1230,6 +1236,10 @@
     }).then(function (r) {
       if (!r.ok) return r;
       var txt = String(r.text || "").trim().replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
+      /* «JSON قطعی» بدون parse-check معنا ندارد — خروجی نامعتبر ok:false برمی‌گردد */
+      try { JSON.parse(txt); } catch (pErr) {
+        return { ok: false, text: txt, model: r.model, latencyMs: r.latencyMs, message: "خروجی JSON مدل نامعتبر بود — احتمالاً ناتمام؛ دوباره تلاش کنید" };
+      }
       return { ok: true, text: txt, model: r.model, latencyMs: r.latencyMs };
     });
   };
@@ -1238,9 +1248,10 @@
      §8  استریم زندهٔ SSE — Retry محدود، فیلتر تفکر، Throttle، لغو، ناتمام
      ============================================================ */
   var streamAbort = null;   /* Task Manager مستقل از صفحهٔ فعلی — فقط دستور صریح متوقفش می‌کند */
+  var streamUserCancelled = false; /* فقط cancelStream ست می‌کند — timeout/خطای جریان «لغو کاربر» نیست */
 
   Z.cancelStream = function () {
-    if (streamAbort) { try { streamAbort.abort(); } catch (e) {} return true; }
+    if (streamAbort) { streamUserCancelled = true; try { streamAbort.abort(); } catch (e) {} return true; }
     return false;
   };
   Z.isStreaming = function () { return !!streamAbort; };
@@ -1261,8 +1272,8 @@
         var body = PURE.buildRequestPayload(opts);
         var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
         streamAbort = ctrl;
-        var cancelled = false;
-        if (ctrl && ctrl.signal) ctrl.signal.addEventListener("abort", function () { cancelled = true; });
+        streamUserCancelled = false;
+        var lastFinishReason = "";
 
         function headers() {
           var h = authHeaders(key);
@@ -1276,7 +1287,18 @@
           if (!reader) {
             /* WebView قدیمی بدون ReadableStream — یک‌باره کامل خوانده می‌شود */
             return opened.res.text().then(function (txt) {
+              opened.cleanup(); /* ددلاین سخت و شنوندهٔ لغو آزاد شوند */
               parser.feed(txt); parser.end();
+              resolve(null);
+            }, function (err) {
+              opened.cleanup();
+              if (err && err.name === "AbortError") {
+                if (streamUserCancelled) resolve(null);
+                else { pstate.abortKind = "timeout"; resolve(null); }
+                return;
+              }
+              pstate.abortKind = "network";
+              pstate.abortErr = err && err.message ? err.message : String(err);
               resolve(null);
             });
           }
@@ -1284,18 +1306,21 @@
           var decoder = typeof TextDecoder !== "undefined" ? new TextDecoder("utf-8") : null;
           function resetIdle() { clearTimeout(idleTimer); idleTimer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, opened.profile.readMs); }
           function finish() { clearTimeout(idleTimer); opened.cleanup(); }
+          var hardCleared = false;
           function read() {
             return reader.read().then(function (chunk) {
-              if (pstate.hardStop) return;
               if (chunk.done) { finish(); parser.end(); resolve(null); return; }
               resetIdle();
+              /* استریم فعالاً در حال دریافت است — ددلاین سختِ ۱۱۰ثانیه‌ای پاسخ‌های بلند
+                 را حتی هنگام دریافت فعال قطع می‌کرد؛ از این‌جا به idle واگذار می‌شود */
+              if (!hardCleared) { hardCleared = true; opened.clearHard(); }
               var text = decoder ? decoder.decode(chunk.value, { stream: true }) : utf8Decode(chunk.value);
               parser.feed(text);
               return read();
             }, function (err) {
               finish();
               if (err && err.name === "AbortError") {
-                if (cancelled) resolve(null);
+                if (streamUserCancelled) resolve(null);
                 else { pstate.abortKind = "timeout"; resolve(null); }
                 return;
               }
@@ -1311,9 +1336,10 @@
           /* نکته: receivedAny و partialText متغیرهای بیرونی (scope استریم) هستند
              تا متن جمع‌شده در هر تلاش به لایهٔ بالاتر و خروجی نهایی برسد */
           return new Promise(function (resolve, reject) {
-            var pstate = { lastText: "", abortKind: "", abortErr: "", streamError: null, hardStop: false, receivedAny: false, partial: "", lastEmit: 0 };
+            var pstate = { lastText: "", abortKind: "", abortErr: "", streamError: null, receivedAny: false, lastEmit: 0 };
             var parser = PURE.createSseParser(function (rawData) {
               var ex = PURE.extractStreamText(rawData);
+              if (ex.finishReason) lastFinishReason = String(ex.finishReason); /* پایان نیمه‌قطع (SAFETY/RECITATION) گم نشود */
               if (ex.error) { pstate.streamError = ex.error; try { ctrl.abort(); } catch (e) {} return; }
               if (ex.text) {
                 pstate.receivedAny = true;
@@ -1357,7 +1383,7 @@
           }).then(function (r) {
             receivedAny = r.receivedAny;
             partialText = r.partialText;
-            if (cancelled) return { stop: true, reason: "cancel" };
+            if (streamUserCancelled) return { stop: true, reason: "cancel" };
             if (r.abortKind === "network" || r.abortKind === "timeout") {
               if (receivedAny) return { stop: true, reason: r.abortKind, detail: r.abortErr };
               if (attemptNo < totalRetries) return { retry: true, reason: r.abortKind };
@@ -1383,9 +1409,7 @@
                 var code = String(r.code || "").toUpperCase();
                 return {
                   ok: false, finished: false, text: "", model: model,
-                  message: PURE.isRetryableError(0, code, r.detail)
-                    ? PURE.translateError(0, code, r.detail, ctx)
-                    : PURE.translateError(0, code, r.detail, ctx),
+                  message: PURE.translateError(0, code, r.detail, ctx),
                   cancelled: false
                 };
               }
@@ -1405,7 +1429,13 @@
                   message: finalText ? "عملیات لغو شد — متن دریافت‌شده با برچسب «ناتمام» نگه داشته شد" : PURE.mapAbort("cancel")
                 };
               }
-              return { ok: true, finished: true, text: finalText, model: model, cancelled: false };
+              var fr = lastFinishReason || "";
+              var complete = !fr || fr === "STOP";
+              return {
+                ok: true, finished: complete, text: finalText, model: model, cancelled: false,
+                finishReason: fr,
+                message: complete ? "" : ("پاسخ مدل با " + fr + " نیمه‌قطع شد — ناتمام")
+              };
             }
             /* تلاش مجدد — فقط پیش از اولین تکهٔ متنی */
             var delay = RETRY_DELAYS_MS[Math.min(attemptNo, RETRY_DELAYS_MS.length - 1)];
@@ -1475,7 +1505,7 @@
       return new Promise(function (res, rej) {
         c.toBlob(function (b) {
           if (!b) { rej(new Error("فشرده‌سازی تصویر ناموفق بود")); return; }
-          return b.arrayBuffer().then(function (ab) {
+          return blobToArrayBuffer(b).then(function (ab) {
             var bytes = new Uint8Array(ab);
             res({ name: name || "تصویر", mime: "image/jpeg", bytes: bytes.length, base64: bytesToB64(bytes), width: cw, height: ch });
           }).catch(rej);
@@ -1492,8 +1522,34 @@
     var blob = new Blob([bytes], { type: m[1] });
     return Z.prepareImageBlob(blob, name || "تصویر اسکن", opts);
   };
+  function blobToText(blob) {
+    /* fallback برای WebView قدیمی‌تر از Chrome 76 — Blob.text وجود ندارد */
+    if (blob && typeof blob.text === "function") return blob.text();
+    return new Promise(function (res, rej) {
+      try {
+        var fr = new FileReader();
+        fr.onload = function () { res(String(fr.result || "")); };
+        fr.onerror = function () { rej(fr.error || new Error("خواندن فایل ناموفق بود")); };
+        fr.readAsText(blob);
+      } catch (e) { rej(e); }
+    });
+  }
+  function blobToArrayBuffer(blob) {
+    if (blob && typeof blob.arrayBuffer === "function") return blob.arrayBuffer();
+    return new Promise(function (res, rej) {
+      try {
+        var fr = new FileReader();
+        fr.onload = function () { res(fr.result); };
+        fr.onerror = function () { rej(fr.error || new Error("خواندن فایل ناموفق بود")); };
+        fr.readAsArrayBuffer(blob);
+      } catch (e) { rej(e); }
+    });
+  }
   function csvToMarkdown(text) {
-    var lines = String(text || "").split(/\r?\n/).filter(function (l) { return l.trim() !== ""; }).slice(0, 400);
+    var all = String(text || "").split(/\r?\n/).filter(function (l) { return l.trim() !== ""; });
+    var lines = all.slice(0, 400);
+    /* برش بی‌صدا ممنوع — مدل باید بداند جدول ناقص است وگرنه جمع‌ها را کامل جلوه می‌دهد */
+    if (all.length > lines.length) lines.push("…(" + (all.length - lines.length) + " سطر حذف شد)");
     if (!lines.length) return "";
     var rows = lines.map(function (l) { return l.split(/\t|[,;]/).map(function (c) { return String(c).replace(/^\s*"|"\s*$/g, "").replace(/\|/g, "\\|").trim(); }); });
     var head = rows.shift() || [];
@@ -1502,7 +1558,7 @@
     return md;
   }
   Z.prepareTextBlob = function (blob, name) {
-    return blob.text().then(function (txt) {
+    return blobToText(blob).then(function (txt) {
       var isTable = /\.(csv|tsv)$/i.test(String(name || ""));
       var body = isTable ? csvToMarkdown(txt) : txt;
       var cut = safeSlice(body, ATTACH_MAX_TEXT_CHARS);
@@ -1512,7 +1568,7 @@
     });
   };
   Z.prepareBinaryBlob = function (blob, name, mime) {
-    return blob.arrayBuffer().then(function (ab) {
+    return blobToArrayBuffer(blob).then(function (ab) {
       var bytes = new Uint8Array(ab);
       return { name: name || "فایل", mime: mime || blob.type || "application/octet-stream", bytes: bytes.length, base64: bytesToB64(bytes) };
     });

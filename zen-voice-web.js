@@ -47,6 +47,19 @@
   }
   function downsampleTo16k(f32, rate) {
     if (rate === TARGET_RATE) return f32;
+    /* فیلتر پایین‌گذر ساده (میانگین متحرک) قبل از decimate —
+       بدون آن aliasing کیفیت تشخیص مدل را می‌کاهد */
+    if (rate > TARGET_RATE) {
+      var k = Math.max(1, Math.round(rate / TARGET_RATE));
+      var flt = new Float32Array(f32.length);
+      var acc = 0;
+      for (var j = 0; j < f32.length; j++) {
+        acc += f32[j];
+        if (j >= k) acc -= f32[j - k];
+        flt[j] = acc / Math.min(j + 1, k);
+      }
+      f32 = flt;
+    }
     var outLen = Math.max(1, Math.round(f32.length * TARGET_RATE / rate));
     var out = new Float32Array(outLen);
     var ratio = rate / TARGET_RATE;
@@ -72,6 +85,8 @@
 
   /* ---------- میکروفون: ضبط PCM برای «ارسال به مدل» ---------- */
   var cap = null;
+  var capPending = false; /* getUserMedia در جریان است — هنوز cap ساخته نشده */
+  var stopQueued = 0;     /* ۱ = stop، ۲ = cancel — قبل از آماده شدن cap درخواست شده */
 
   function finish(cancelled) {
     var c = cap;
@@ -109,10 +124,13 @@
       return false;
     }
     if (cap) return true; /* در حال ضبط */
+    capPending = true;
+    stopQueued = 0;
     var chunks = [];
     w.navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true }
     }).then(function (stream) {
+      capPending = false;
       var Ctx = w.AudioContext || w.webkitAudioContext;
       if (!Ctx) { stopTracks(stream); emit({ type: "micError", message: "AudioContext در این مرورگر پشتیبانی نمی‌شود" }); return; }
       var ctx;
@@ -132,6 +150,9 @@
       src.connect(node);
       node.connect(ctx.destination);
       cap = { stream: stream, ctx: ctx, src: src, node: node, chunks: chunks, rate: ctx.sampleRate, startedAt: Date.now(), level: 0 };
+      /* stop/cancel قبل از آماده شدن cap درخواست شده بود — اکنون اعمال شود تا ضبط گم نشود */
+      if (stopQueued === 1) { finish(false); return; }
+      if (stopQueued === 2) { finish(true); return; }
       var levelTimerId = setInterval(function () {
         if (!cap) { clearInterval(levelTimerId); return; }
         emit({
@@ -144,6 +165,8 @@
       cap.levelTimer = levelTimerId;
       cap.timer = setTimeout(function () { finish(false); }, HARD_CAP_SECONDS * 1000);
     }).catch(function (err) {
+      capPending = false;
+      stopQueued = 0;
       var name = err && err.name ? err.name : "";
       var msg =
         (name === "NotAllowedError" || name === "SecurityError") ? "مجوز میکروفون در مرورگر رد شد — از نوار آدرس اجازهٔ میکروفون را بدهید" :
@@ -200,7 +223,9 @@
         emit({ type: "speechError", message: msg });
       };
       rec.onend = function () {
-        var text = (recFinal + " " + recInterim).replace(/\s+/g, " ").trim();
+        /* نتیجهٔ نهایی ملاک است؛ interim فقط وقتی هیچ نهایی‌ای نیامده —
+           چسباندن هر دو متن تکراری/دوباره‌نویسی تولید می‌کرد */
+        var text = String(recFinal || "").replace(/\s+/g, " ").trim() || String(recInterim || "").replace(/\s+/g, " ").trim();
         rec = null;
         if (text) emit({ type: "speechFinal", text: text });
         else emit({ type: "speechError", message: "صدایی شنیده نشد — کمی بلندتر و نزدیک‌تر به میکروفون صحبت کنید" });
@@ -216,8 +241,15 @@
   /* ---------- پل عمومی — همان نام و قرارداد AndroidBridge بومی ---------- */
   w.AndroidBridge = {
     zenVoiceStartRecording: function () { return startCapture(); },
-    zenVoiceStopRecording: function () { finish(false); },
-    zenVoiceCancelRecording: function () { finish(true); },
+    zenVoiceStopRecording: function () {
+      /* رقابت stop با getUserMedia در جریان — درخواست صف می‌شود نه این‌که بی‌صدا گم شود */
+      if (!cap && capPending) { stopQueued = 1; return true; }
+      finish(false);
+    },
+    zenVoiceCancelRecording: function () {
+      if (!cap && capPending) { stopQueued = 2; return true; }
+      finish(true);
+    },
     /* مرورگر مجوز را خودش هنگام getUserMedia می‌پرسد — همیشه اجازه بده تا
        startCapture پرامپت مرورگر را باز کند؛ رد شدن با micError پیام شفاف می‌گیرد */
     zenVoiceHasMicPermission: function () { return true; },

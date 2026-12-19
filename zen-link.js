@@ -61,8 +61,23 @@
       var a = String(p).split("/");
       return a[2].replace(/[^0-9]/g, "") + "/" + a[0] + "/" + a[1];
     } catch (e) {
+      /* تبدیل دستی جلالی — تاریخ میلادی در فیلد جلالی معنایی ندارد
+         و سند را با سال اشتباه ثبت می‌کرد */
       var d = new Date();
-      return d.getFullYear() + "/" + (d.getMonth() + 1 < 10 ? "0" : "") + (d.getMonth() + 1) + "/" + (d.getDate() < 10 ? "0" : "") + d.getDate();
+      var gy = d.getFullYear(), gm = d.getMonth() + 1, gd = d.getDate();
+      var g_d_m = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+      var gy2 = (gm > 2) ? (gy + 1) : gy;
+      var days = 355666 + (365 * gy) + Math.floor((gy2 + 3) / 4) - Math.floor((gy2 + 99) / 100) + Math.floor((gy2 + 399) / 400) + gd + g_d_m[gm - 1];
+      var jy = -1595 + (33 * Math.floor(days / 12053));
+      days %= 12053;
+      jy += 4 * Math.floor(days / 1461);
+      days %= 1461;
+      if (days > 365) { jy += Math.floor((days - 1) / 365); days = (days - 1) % 365; }
+      var jm, jd;
+      if (days < 186) { jm = 1 + Math.floor(days / 31); jd = 1 + (days % 31); }
+      else { jm = 7 + Math.floor((days - 186) / 30); jd = 1 + ((days - 186) % 30); }
+      function p2(n) { return n < 10 ? "0" + n : "" + n; }
+      return jy + "/" + p2(jm) + "/" + p2(jd);
     }
   }
   function el(tag, cls, text) {
@@ -73,7 +88,21 @@
   }
   function toast(text) {
     try { if (window.zenToast) { window.zenToast(text); return; } } catch (e) {}
-    try { if (window.AndroidBridge && window.AndroidBridge.toast) window.AndroidBridge.toast(text); } catch (e2) {}
+    try { if (window.AndroidBridge && window.AndroidBridge.toast) { window.AndroidBridge.toast(text); return; } } catch (e2) {}
+    /* fallback محلی — بدون آن پیام‌های خطا کاملاً بی‌صدا بودند (zenToast هیچ‌جا تعریف نشده) */
+    try {
+      var t = document.getElementById("zen-link-toast");
+      if (!t) {
+        t = document.createElement("div");
+        t.id = "zen-link-toast";
+        t.style.cssText = "position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#111827;color:#fff;padding:8px 14px;border-radius:10px;font-size:13px;z-index:99999;max-width:80vw;box-shadow:0 6px 20px rgba(0,0,0,.35);transition:opacity .25s;opacity:0;pointer-events:none";
+        document.body.appendChild(t);
+      }
+      t.textContent = String(text || "");
+      t.style.opacity = "1";
+      clearTimeout(toast._t);
+      toast._t = setTimeout(function () { t.style.opacity = "0"; }, 2400);
+    } catch (e3) {}
   }
 
   /* ---------- ناوبری مستقل (هم‌منطق با runAction پوسته) ---------- */
@@ -138,10 +167,14 @@
       var d = asideBtnByTitle("داشبورد");
       if (d) {
         d.click();
-        setTimeout(function () {
+        /* polling تا ظهور دکمه — تأخیر ثابت ۵۰۰ms روی دستگاه کند بی‌صدا شکست می‌خورد */
+        var tries = 0;
+        var poll = setInterval(function () {
+          tries++;
           var b = btnByText(label);
-          if (b) b.click();
-        }, 500);
+          if (b) { clearInterval(poll); b.click(); }
+          else if (tries >= 20) { clearInterval(poll); }
+        }, 150);
         return true;
       }
     }
@@ -336,12 +369,12 @@
   window.zenQuickAction = function (label) {
     if (label === "کالای جدید (سریع)") {
       if (!allowed("products")) { toast("به بخش کالاها دسترسی ندارید"); return true; }
-      window.zenQuickAddProduct({});
+      if (typeof window.zenQuickAddProduct === "function") window.zenQuickAddProduct({});
       return true;
     }
     if (label === "شخص جدید (سریع)") {
       if (!allowed("persons")) { toast("به بخش اشخاص دسترسی ندارید"); return true; }
-      window.zenQuickAddPerson({});
+      if (typeof window.zenQuickAddPerson === "function") window.zenQuickAddPerson({});
       return true;
     }
     return false;
@@ -577,15 +610,23 @@
     ui.list.appendChild(saveBtn("ثبت کالا", function () {
       var name = norm(fName.value);
       if (!name) throw new Error("نام کالا الزامی است");
+      /* ورودی پولی نامعتبر به صفر نرمال نمی‌شود — قیمت صفرِ بی‌صدا خطرناک است */
+      function money(v, label) {
+        var s = norm(v);
+        if (!s) return 0;
+        var t = num(s);
+        if (t == null || !isFinite(t) || t < 0) throw new Error(label + " نامعتبر است: «" + s + "»");
+        return t;
+      }
       var created = null;
       var body = {
         name: name,
         serial: norm(fSerial.value),
         barcode: norm(fBarcode.value),
-        buyPrice: num(fBuy.value) || 0,
-        sellPrice: num(fSell.value) || 0,
-        sellDiscount: num(fDisc.value) || 0,
-        taxPercent: num(fTax.value) || 0,
+        buyPrice: money(fBuy.value, "قیمت خرید"),
+        sellPrice: money(fSell.value, "قیمت فروش"),
+        sellDiscount: money(fDisc.value, "درصد تخفیف"),
+        taxPercent: money(fTax.value, "درصد مالیات"),
         desc: norm(fDesc.value),
         status: true
       };
@@ -600,6 +641,8 @@
           return subP.then(function () {
             return api("POST", "/api/crud/product", body).then(function (res) {
               created = res && res.row ? res.row : res;
+              /* پاسخ خالی/بدون id = موفقیت جعلی ممنوع — سند با productId تعریف‌نشده POST می‌شد */
+              if (!created || !created.id) throw new Error("ثبت کالا در سرور تأیید نشد — شناسهٔ کالا برگشت نشد");
               var storeId = fStore.value || (defaultStore && defaultStore.id) || null;
               if (qty > 0 && storeId) {
                 return api("POST", "/api/store-docs", {
@@ -613,6 +656,11 @@
                 }).catch(function (e2) {
                   toast("کالا ثبت شد؛ اما ثبت موجودی اولیه ناموفق بود" + (e2 && e2.message ? " — " + e2.message : ""));
                 });
+              }
+              if (qty > 0 && !storeId) {
+                /* موجودی اولیهٔ کاربر بی‌صدا skip نمی‌شود */
+                toast("کالای «" + name + "» ثبت شد؛ اما موجودی اولیه ثبت نشد — فهرست انبارها بارگیری نشده بود. بعداً از بخش انبارداری موجودی را ثبت کنید");
+                return null;
               }
               toast("کالای «" + name + "» ثبت شد");
               return null;
@@ -765,9 +813,7 @@
   }
   function afterQuickAdd(kind, row) {
     refreshInvoiceLive(kind).then(function (ok) {
-      if (!ok && window.__zenInvoiceSync && typeof window.__zenInvoiceSync.reload === "function") {
-        return Promise.resolve(window.__zenInvoiceSync.reload()).then(function () { return "sync"; });
-      }
+      /* شاخهٔ قبلی window.__zenInvoiceSync مرده بود — هیچ‌جا تعریف نشده */
       return ok ? "fiber" : "none";
     }).then(function (how) {
       var reopen = "برای نمایش در فهرست، فرم را یک بار ببندید و دوباره باز کنید";

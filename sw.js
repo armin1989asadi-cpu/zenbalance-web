@@ -1,8 +1,8 @@
 /* Service Worker — Zenbalance (PWA آفلاین) */
-const CACHE = "zenbalance-v28";
+const CACHE = "zenbalance-v30";
 
 /* نسخهٔ اسکریپت‌های پوسته — باید با ?v= در index.html یکی باشد */
-const V = "?v=28";
+const V = "?v=30";
 
 /* فایل‌های پوسته برنامه که در نصب اول پیش‌بارگذاری می‌شوند.
    URLها دقیقاً با همان ?v= که index.html درخواست می‌کند ذخیره می‌شوند

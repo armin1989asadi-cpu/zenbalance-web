@@ -192,6 +192,11 @@
       .replace(/[٠-٩]/g, function (d) { return String(AR_DIGITS.indexOf(d)); });
   };
 
+  /* ارقام لاتین → فارسی — برای متن‌های رو‌به‌کاربر مثل «۳ روز پیش» */
+  PURE.toPersianDigits = function (s) {
+    return String(s == null ? "" : s).replace(/[0-9]/g, function (d) { return FA_DIGITS[Number(d)]; });
+  };
+
   /* نرمال‌سازی عبارت جستجو — بی‌توجهی به حروف بزرگ/کوچک لاتین،
      ی/ك عربی در برابر فارسی، همزه، نیم‌فاصله و فاصله‌های اضافه */
   PURE.normSearch = function (s) {
@@ -212,7 +217,7 @@
     "ده": 10, "یازده": 11, "دوازده": 12, "سیزده": 13, "چهارده": 14, "پانزده": 15, "پونزده": 15,
     "شانزده": 16, "شونزده": 16, "هفده": 17, "هجده": 18, "هیجده": 18, "نوزده": 19,
     "بیست": 20, "سی": 30, "چهل": 40, "پنجاه": 50, "شصت": 60, "هفتاد": 70, "هشتاد": 80, "نود": 90,
-    "صد": 100, "دویست": 200, "سیصد": 300, "چهارصد": 400, "پانصد": 500, "ششصد": 600,
+    "صد": 100, "یکصد": 100, "دویست": 200, "سیصد": 300, "چهارصد": 400, "پانصد": 500, "ششصد": 600,
     "هفتصد": 700, "هشتصد": 800, "نهصد": 900
   };
   var SCALE_WORDS = { "هزار": 1e3, "میلیون": 1e6, "میلیارد": 1e9, "تریلیون": 1e12 };
@@ -248,6 +253,11 @@
         current += UNIT_WORDS[t];
         continue;
       }
+      if (t === "نیم") { /* «نیم» — مثلاً «یک و نیم» = ۱٫۵ */
+        if (current < 0) current = 0;
+        current += 0.5;
+        continue;
+      }
       /* توکن ناشناخته در میانهٔ عددواژه — عدد تا همین‌جا معتبر است */
       if (current >= 0) { total += current; current = -1; }
     }
@@ -257,7 +267,7 @@
 
   /* اولین عدد قابل‌اتکای متن را برمی‌گرداند — عدد، رقم فارسی یا عددواژه */
   PURE.parseAmount = function (text) {
-    var s = PURE.toLatinDigits(text == null ? "" : String(text));
+    var s = PURE.toLatinDigits(text == null ? "" : String(text)).replace(/\u066B/g, "."); /* «٫» اعشار عربی → نقطه */
     s = s.replace(/[,٬\s\u066C]/g, function (m, off, whole) {
       /* جداکنندهٔ هزارگان فقط بین رقم‌ها حذف می‌شود */
       var before = /\d$/.test(whole.slice(0, off));
@@ -294,16 +304,22 @@
         if (w === "و") { /* «و» فقط بین عددواژه‌ها معتبر است */
           if (end + 1 < words.length &&
               (Object.prototype.hasOwnProperty.call(UNIT_WORDS, words[end + 1]) ||
-               Object.prototype.hasOwnProperty.call(SCALE_WORDS, words[end + 1]))) { seq.push(w); end++; continue; }
+               Object.prototype.hasOwnProperty.call(SCALE_WORDS, words[end + 1]) ||
+               words[end + 1] === "نیم")) { seq.push(w); end++; continue; }
           break;
         }
+        if (w === "نیم") { seq.push(w); end++; continue; }
         if (Object.prototype.hasOwnProperty.call(UNIT_WORDS, w) || Object.prototype.hasOwnProperty.call(SCALE_WORDS, w)) {
           seq.push(w); end++; continue;
         }
         break;
       }
       var val = PURE.parseNumberWords(seq.filter(function (x) { return x !== "و"; }));
-      if (val != null && (best == null || val > best)) best = val;
+      if (val != null) {
+        /* چند دنبالهٔ عددی متفاوت = عدد مبهم — حدسِ «بزرگ‌ترین» ممنوع */
+        if (best == null) best = val;
+        else if (best !== val) return null;
+      }
       start = end - 1;
     }
     return best;
@@ -316,8 +332,9 @@
     if (typeof v === "boolean") return null;
     var s = String(v).trim();
     if (!s) return null;
-    var direct = parseFloat(PURE.toLatinDigits(s).replace(/[,٬\s]/g, ""));
-    if (isFinite(direct) && /^\d+(\.\d+)?$/.test(PURE.toLatinDigits(s).replace(/[,٬\s]/g, ""))) return direct;
+    var norm = PURE.toLatinDigits(s).replace(/\u066B/g, ".").replace(/[,٬\s\u066C]/g, "");
+    var direct = parseFloat(norm);
+    if (isFinite(direct) && /^\d+(\.\d+)?$/.test(norm)) return direct;
     return PURE.parseAmount(s);
   };
 
@@ -478,20 +495,31 @@
 
   function pad2(n) { return n < 10 ? "0" + n : String(n); }
 
-  /* اطلاعات کامل امروز — منبع یگانهٔ تاریخ‌گذاری اسناد صوتی */
-  PURE.todayJalaliInfo = function (nowDate) {
-    var d = nowDate instanceof Date ? nowDate : new Date();
+  /* اطلاعات کامل امروز — منبع یگانهٔ تاریخ‌گذاری اسناد صوتی.
+     dayOffset اختیاری: ۱ = دیروز، ۲ = پریروز، منفی = آینده (فردا …).
+     مدل هرگز تاریخ جلالی را خودش کم/زیاد نمی‌کند (مرز ماه خطا می‌سازد)؛
+     جابه‌جایی روز اینجا با Date انجام می‌شود و نتیجه دقیق است. */
+  PURE.todayJalaliInfo = function (nowDate, dayOffset) {
+    var off = (dayOffset === undefined || dayOffset === null || isNaN(Number(dayOffset))) ? 0 : Math.round(Number(dayOffset));
+    var d = nowDate instanceof Date ? new Date(nowDate.getTime()) : new Date();
+    if (off !== 0) d.setDate(d.getDate() - off);
     var j = PURE.toJalali(d);
     var greg = d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+    var dayLabel = off === 0 ? "امروز"
+      : off === 1 ? "دیروز"
+      : off === 2 ? "پریروز"
+      : off > 0 ? (PURE.toPersianDigits(off) + " روز پیش")
+      : (PURE.toPersianDigits(-off) + " روز بعد");
     return {
       date: j.jy + "/" + pad2(j.jm) + "/" + pad2(j.jd),
       dateLatinDigits: j.jy + "/" + pad2(j.jm) + "/" + pad2(j.jd),
       time: pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds()),
       jy: j.jy, jm: j.jm, jd: j.jd,
+      dayOffset: off,
       monthName: J_MONTH_NAMES[j.jm - 1] || "",
       weekdayName: J_WEEK_NAMES[d.getDay()] || "",
       gregorian: greg,
-      summary: "امروز " + (J_WEEK_NAMES[d.getDay()] || "") + " " + j.jd + " " +
+      summary: dayLabel + " " + (J_WEEK_NAMES[d.getDay()] || "") + " " + j.jd + " " +
                (J_MONTH_NAMES[j.jm - 1] || "") + " " + j.jy + " — ساعت " +
                pad2(d.getHours()) + ":" + pad2(d.getMinutes())
     };
@@ -612,8 +640,8 @@
     },
     {
       name: "get_today_jalali_info",
-      description: "دریافت تاریخ و ساعت دقیق شمسی دستگاه — برای تاریخ‌گذاری هر سند همیشه از این ابزار استفاده کن و هرگز تاریخ را حدس نزن.",
-      parameters: { type: "OBJECT", properties: {}, required: [] }
+      description: "دریافت تاریخ و ساعت دقیق شمسی دستگاه — برای تاریخ‌گذاری هر سند همیشه از این ابزار استفاده کن و هرگز تاریخ را حدس نزن. برای «دیروز» dayOffset=۱ و «پریروز» dayOffset=۲ بفرست.",
+      parameters: { type: "OBJECT", properties: { dayOffset: { type: "NUMBER", description: "اختیاری — ۰ یا خالی = امروز، ۱ = دیروز، ۲ = پریروز، ۳ = سه روز پیش؛ عدد منفی = روزهای آینده" } }, required: [] }
     },
     {
       name: "create_product",
@@ -666,7 +694,7 @@
       "۱-ب) ثبت کالای جدید، خدمت و مشتری/تامین‌کنندهٔ جدید کاملاً پشتیبانی می‌شود: اگر جستجو نتیجه نداد و کاربر خواست چیز جدیدی ثبت شود، با create_product یا create_person انجامش بده و هرگز نگو «امکانش نیست» یا «باید در خود برنامه ثبت کنید». این ثبت‌ها هم پیش‌نویس و تایید کاربر دارند.",
       "۱-ج) جستجو با شناسهٔ (id) هم جواب می‌دهد: اگر در پاسخ قبلی ابزار id داد یا کاربر شناسه را گفت، همان را عیناً با search_inventory_and_parties جستجو کن. اگر خالی برگشت، پیش از اعلام «یافت نشد» حداقل یک بار دیگر با واژهٔ کوتاه‌تر (فقط یک کلمهٔ مهم نام) یا شکل دیگر نام جستجو کن. اگر کالا با id پیدا شد، همان id را در فاکتور/سند استفاده کن.",
       "۱-د) فاکتور فروش بدون نام خریدار: اگر کاربر هنگام فروش نام مشتری را نگفته بود، هیچ‌وقت ثبت را متوقف نکن و نام نپرس؛ personId را خالی بگذار — سیستم خودکار طرف‌حساب «مشتری متفرقه» را ثبت می‌کند و در پاسخ فقط بگو فاکتور به نام مشتری متفرقه ثبت شد. فقط برای فاکتور خرید، نام تامین‌کننده لازم است.",
-      "۲) برای تاریخ‌گذاری هر سند فقط از get_today_jalali_info استفاده کن و هرگز تاریخ را حدس نزن.",
+      "۲) برای تاریخ‌گذاری هر سند فقط از get_today_jalali_info استفاده کن و هرگز تاریخ را حدس نزن. اگر کاربر گفت «دیروز» dayOffset=۱، «پریروز» dayOffset=۲ و «N روز پیش» dayOffset=N بفرست؛ تاریخ را هرگز خودت کم و زیاد نکن.",
       "۳) اعداد را دقیق نگه دار؛ اگر کاربر عدد را با واژه گفت («دویست هزار»)، ابزارها آن را نرمال می‌کنند — مقدار نهایی را در پاسخت عیناً اعلام کن.",
       "۴) پاسخ نهایی را فارسی، کوتاه و شفاف بده؛ برای عملیات ثبت‌شده، نوع سند، طرف‌حساب، ردیف‌ها و جمع کل را ذکر کن.",
       "۵) محدودهٔ مجاز دستورهای فعلی: " + scope + ". اگر کاربر چیزی خارج از این محدوده خواست، مودبانه توضیح بده که در تنظیمات فرمان صوتی محدوده را می‌تواند تغییر دهد.",
@@ -822,13 +850,16 @@
      همان سابقه بازیابی و فاکتور به نام او ثبت می‌شود. تطبیق نام نرم است
      (بی‌توجهی به نیم‌فاصله/فاصله و ی/ك عربی) تا رکورد تکراری نسازد. */
   var WALKIN_CUSTOMER_NAME = "مشتری متفرقه";
+  var walkinInflight = null; /* درخواست در جریان — دو اجرای هم‌زمان دو رکورد نسازد؛
+    نتیجه کش نمی‌شود تا اگر کاربر رکورد را حذف کرد، شناسهٔ کهنه استفاده نشود */
   function resolveWalkinCustomer() {
-    return apiFetch("GET", "/api/crud/person").then(function (r) {
+    if (walkinInflight) return walkinInflight;
+    walkinInflight = apiFetch("GET", "/api/crud/person").then(function (r) {
       var rows = (r.ok && isArr(r.json.rows)) ? r.json.rows : [];
       var want = PURE.normSearch(WALKIN_CUSTOMER_NAME).replace(/\s+/g, "");
       for (var i = 0; i < rows.length; i++) {
         var nm = PURE.normSearch(rows[i].name == null ? "" : rows[i].name).replace(/\s+/g, "");
-        if (nm && nm === want) return { ok: true, row: rows[i], created: false };
+        if (nm && nm === want) { return { ok: true, row: rows[i], created: false }; }
       }
       return apiFetch("POST", "/api/crud/person", {
         name: WALKIN_CUSTOMER_NAME, type: "حقیقی",
@@ -837,7 +868,11 @@
         if (!r2.ok) return { ok: false, message: errMsg(r2) || "ساخت طرف‌حساب «" + WALKIN_CUSTOMER_NAME + "» ناموفق بود" };
         return { ok: true, row: (r2.json && r2.json.row) || { id: "", name: WALKIN_CUSTOMER_NAME }, created: true };
       });
+    }).then(function (res) { walkinInflight = null; return res; }, function (e) {
+      walkinInflight = null;
+      return { ok: false, message: (e && e.message) ? String(e.message) : "بازیابی «مشتری متفرقه» ناموفق بود" };
     });
+    return walkinInflight;
   }
 
   function fetchDefaultStore() {
@@ -933,6 +968,201 @@
   }
 
   /* ============================================================
+     §5-ب  اجراکننده‌های سطح ماژول — منطق ثبت از کلوژر ابزارها جدا شده تا
+     پیش‌نویس‌های بازیابی‌شده از جلسهٔ قبل (ماندگاری Pending) هم اجرا شوند.
+     ============================================================ */
+  var INV_KIND_LABELS = { SELL: "فروش", BUY: "خرید", SELL_BACK: "برگشت از فروش", BUY_BACK: "برگشت از خرید" };
+  var DOC_KIND_LABELS2 = { ENTER: "ورود کالا", EXIT: "خروج کالا", ENTER_BACK: "برگشت ورود", EXIT_BACK: "برگشت خروج" };
+
+  function invoiceRunCommit(d) {
+    if (!isArr(d.items) || !d.items.length) return Promise.resolve({ ok: false, message: "حداقل یک ردیف کالا لازم است" });
+    var rows = [];
+    for (var i = 0; i < d.items.length; i++) {
+      var it = d.items[i] || {};
+      var pid = String(it.productId || "");
+      var cnt = PURE.normalizeNumericArg(it.count);
+      var pr = PURE.normalizeNumericArg(it.unitPrice);
+      if (!pid) return Promise.resolve({ ok: false, message: "ردیف " + (i + 1) + ": شناسهٔ کالا نامعتبر است" });
+      if (cnt == null || cnt <= 0) return Promise.resolve({ ok: false, message: "ردیف " + (i + 1) + ": تعداد نامعتبر است" });
+      if (pr == null || pr <= 0) return Promise.resolve({ ok: false, message: "ردیف " + (i + 1) + ": قیمت واحد نامعتبر است" });
+      var tax = PURE.normalizeNumericArg(it.tax);
+      tax = (tax == null || tax < 0 || tax > 100) ? 0 : tax;
+      rows.push({ productId: pid, title: String(it.title || "کالا"), count: cnt, unitPrice: pr, discount: PURE.normalizeNumericArg(it.discount) || 0, tax: tax });
+    }
+    var disc = PURE.normalizeNumericArg(d.discount) || 0;
+    var pay = ["نقدی", "نسیه", "کارت"].indexOf(String(d.payType || "")) >= 0 ? d.payType : "نقدی";
+    return stockGateFor(d).then(function (problems) {
+      if (problems) {
+        var lines = problems.map(function (x) { return "«" + x.title + "» درخواست " + x.want + " / موجودی " + x.have; }).join(" — ");
+        return { ok: false, stockBlocked: true, message: "اجازهٔ فروش بیش از موجودی نیست (" + lines + "). مقدار را کاهش دهید یا در تنظیمات، اجازهٔ فروش بدون موجودی را فعال کنید." };
+      }
+      return apiFetch("POST", "/api/invoices", {
+        kind: d.kind, personId: d.personId, date: String(d.date || PURE.todayJalaliInfo().date), discount: disc,
+        payType: pay, desc: String(d.desc || ""),
+        items: rows.map(function (v) {
+          return { productId: v.productId, title: v.title, count: v.count, unitPrice: v.unitPrice, discount: v.discount, tax: v.tax, text: "" };
+        })
+      }).then(function (r) {
+        if (!r.ok) return { ok: false, message: errMsg(r) };
+        var inv = (r.json && r.json.invoice) || {};
+        var totals = PURE.computeInvoiceTotals(rows, disc);
+        var assumedN = 0;
+        for (var ai = 0; ai < d.items.length; ai++) { if (d.items[ai] && d.items[ai].priceAssumed) assumedN++; }
+        var res = {
+          ok: true, committed: true, action: "invoice", kind: d.kind, kindLabel: d.kindLabel || INV_KIND_LABELS[d.kind],
+          person: d.personName || "", itemsCount: rows.length, total: totals.total,
+          invoiceNumber: inv.number || null, invoiceId: inv.id || null, date: d.date, payType: pay,
+          summary: "فاکتور " + (d.kindLabel || INV_KIND_LABELS[d.kind]) + " شماره " + (inv.number || "—") + (d.walkin ? " بدون نام خریدار (مشتری متفرقه)" : " برای «" + (d.personName || d.personId) + "»") + " با جمع کل " + fmtPrice(totals.total) + " تومان ثبت شد" + (assumedN ? " — هشدار: قیمت " + assumedN + " ردیف از قیمت ثبت‌شدهٔ کالا فرض شده بود" : "")
+        };
+        if (!V.getPrefs().autoStoreDocs) return res;
+        return autoStoreDocForInvoice(d, inv, rows, res);
+      });
+    });
+  }
+
+  function storeRunCommit(d) {
+    if (!isArr(d.items) || !d.items.length) return Promise.resolve({ ok: false, message: "حداقل یک ردیف کالا لازم است" });
+    for (var i = 0; i < d.items.length; i++) {
+      var it = d.items[i] || {};
+      if (!String(it.productId || "")) return Promise.resolve({ ok: false, message: "ردیف " + (i + 1) + ": شناسهٔ کالا نامعتبر است" });
+      var cnt = PURE.normalizeNumericArg(it.count);
+      if (cnt == null || cnt <= 0) return Promise.resolve({ ok: false, message: "ردیف " + (i + 1) + ": تعداد نامعتبر است" });
+    }
+    var first = d.items[0];
+    var totalQty = 0;
+    d.items.forEach(function (x) { totalQty += (PURE.normalizeNumericArg(x.count) || 0); });
+    return apiFetch("POST", "/api/store-docs", {
+      kind: d.kind,
+      personId: d.personId || null,
+      date: String(d.date || PURE.todayJalaliInfo().date),
+      storeId: d.storeId,
+      desc: String(d.desc || "") + (d.invoiceNumber ? (" — بر اساس فاکتور شماره " + d.invoiceNumber + (d.invoiceId ? (" (#" + d.invoiceId + ")") : "")) : ""),
+      items: d.items.map(function (v) { return { productId: String(v.productId), count: PURE.normalizeNumericArg(v.count), text: String(v.title || "") }; })
+    }).then(function (r) {
+      if (!r.ok) return { ok: false, message: errMsg(r) };
+      var doc = (r.json && (r.json.doc || r.json.row)) || {};
+      var productLabel = String(first.title || first.productId);
+      if (d.items.length > 1) productLabel += " +" + (d.items.length - 1) + " ردیف دیگر";
+      return {
+        ok: true, committed: true, action: "store", kind: d.kind, kindLabel: d.kindLabel || DOC_KIND_LABELS2[d.kind],
+        product: productLabel, count: d.items.length > 1 ? totalQty : (PURE.normalizeNumericArg(first.count) || 0),
+        itemsCount: d.items.length,
+        date: d.date, store: d.storeName || d.storeId, docNumber: doc.number || null,
+        invoiceRef: d.invoiceNumber ? ("فاکتور شماره " + d.invoiceNumber) : "",
+        summary: "سند " + (d.kindLabel || DOC_KIND_LABELS2[d.kind]) + (d.invoiceNumber ? (" بر اساس فاکتور شماره " + d.invoiceNumber) : "") + " با " + d.items.length + " ردیف در تاریخ " + d.date + " ثبت شد"
+      };
+    });
+  }
+
+  function priceRunCommit(d) {
+    var np = PURE.normalizeNumericArg(d.newPrice);
+    if (np == null || np <= 0) return Promise.resolve({ ok: false, message: "قیمت جدید نامعتبر است" });
+    var fld = d.priceType === "BUY" ? "buyPrice" : "sellPrice";
+    function commit(oldPrice) {
+      var body = { id: d.productId };
+      body[fld] = np;
+      return apiFetch("PUT", "/api/crud/product", body).then(function (r) {
+        if (!r.ok) return { ok: false, message: errMsg(r) };
+        return { ok: true, committed: true, action: "price", product: d.productName, priceType: d.priceType === "BUY" ? "خرید" : "فروش", oldPrice: oldPrice, newPrice: np, summary: "قیمت " + (d.priceType === "BUY" ? "خرید" : "فروش") + " «" + d.productName + "» به " + fmtPrice(np) + " تومان تغییر کرد" };
+      });
+    }
+    if (d.oldPrice != null) return commit(d.oldPrice);
+    /* پیش‌نویس بازیابی‌شده — قیمت قبلی از دیتابیس گرفته می‌شود */
+    return fetchProductById(String(d.productId || "")).then(function (p) {
+      return commit(p.ok && p.row ? (Number(p.row[fld]) || 0) : null);
+    });
+  }
+
+  /* ماندگاری پیش‌نویس‌ها — رفرش/kill شدن WebView نباید پیش‌نویس مالی را پاک کند */
+  var PENDING_LS_KEY = "zen_pending_drafts_v1";
+  var PENDING_TTL_MS = 24 * 60 * 60 * 1000;
+  var PENDING_MAX = 10;
+  var PERSISTABLE_KINDS = { invoice: 1, store: 1, price: 1 };
+
+  function runRestoredCommit(d) {
+    if (d.kind === "invoice") return invoiceRunCommit(d.data);
+    if (d.kind === "store") return storeRunCommit(d.data);
+    if (d.kind === "price") return priceRunCommit(d.data);
+    return Promise.resolve({ ok: false, message: "اجرای این پیش‌نویس بازیابی‌شده پشتیبانی نمی‌شود — آن را لغو و دوباره بسازید" });
+  }
+
+  function restoreRefresh(dft) {
+    var d = dft.data || {};
+    if (dft.kind === "invoice") {
+      var rows = (isArr(d.items) ? d.items : []).map(function (it) {
+        var cnt = PURE.normalizeNumericArg(it.count) || 0;
+        var pr = PURE.normalizeNumericArg(it.unitPrice) || 0;
+        var dd = PURE.normalizeNumericArg(it.discount) || 0;
+        return { productId: String(it.productId || ""), title: String(it.title || "کالا"), count: cnt, unitPrice: pr, discount: dd, tax: Number(it.tax) || 0, rowTotal: round0(cnt * pr - dd) };
+      });
+      var disc = PURE.normalizeNumericArg(d.discount) || 0;
+      var totals = PURE.computeInvoiceTotals(rows, disc);
+      dft.totals = totals;
+      dft.title = "فاکتور " + (d.kindLabel || "") + " — " + (d.personName || d.personId || "");
+      dft.lines = rows.map(function (v, idx) {
+        return { label: "ردیف " + (idx + 1), value: v.title + " — " + v.count + " × " + fmtPrice(v.unitPrice) + (v.discount ? " (تخفیف " + fmtPrice(v.discount) + ")" : "") + " = " + fmtPrice(v.rowTotal) };
+      }).concat([
+        { label: "طرف‌حساب", value: (d.personName || d.personId || "—") + (d.walkin ? " (بدون نام خریدار — ثبت خودکار)" : "") },
+        { label: "تاریخ", value: String(d.date || "") },
+        { label: "تسویه", value: String(d.payType || "") },
+        { label: "جمع کل نهایی", value: fmtPrice(totals.total) + " تومان" }
+      ]);
+    } else if (dft.kind === "store") {
+      var its = isArr(d.items) ? d.items : [];
+      dft.lines = its.map(function (it, idx) {
+        return { label: "ردیف " + (idx + 1), value: String(it.title || it.productId) + " — مقدار " + (PURE.normalizeNumericArg(it.count) || 0) };
+      }).concat([
+        { label: "فاکتور مبنا", value: d.invoiceNumber ? ("شماره " + d.invoiceNumber) : "—" },
+        { label: "تاریخ", value: String(d.date || "") }
+      ]);
+    } else if (dft.kind === "price") {
+      var np = PURE.normalizeNumericArg(d.newPrice);
+      dft.lines = [
+        { label: "کالا", value: String(d.productName || d.productId || "") },
+        { label: "قیمت جدید", value: fmtPrice(np == null ? 0 : np) + " تومان" }
+      ];
+    }
+  }
+
+  function persistPending() {
+    var out = [];
+    for (var k in Pending.map) {
+      if (!Object.prototype.hasOwnProperty.call(Pending.map, k)) continue;
+      var d = Pending.map[k];
+      if (!d || !PERSISTABLE_KINDS[d.kind] || !d.data) continue;
+      out.push({ id: d.id, seq: Pending.seq, kind: d.kind, title: d.title, summary: d.summary, lines: clone(d.lines || []), totals: d.totals || null, createdAt: d.createdAt, savedAt: Date.now(), data: clone(d.data) });
+    }
+    lsSet(PENDING_LS_KEY, JSON.stringify(out.slice(-PENDING_MAX)));
+  }
+
+  function restorePending() {
+    var raw = lsGet(PENDING_LS_KEY);
+    if (!raw) return;
+    var arr;
+    try { arr = JSON.parse(raw); } catch (e) { return; }
+    if (!isArr(arr)) return;
+    var revived = [];
+    arr.forEach(function (p) {
+      if (!p || !p.id || !PERSISTABLE_KINDS[p.kind] || !p.data) return;
+      if (Pending.map[p.id]) return;
+      if (Date.now() - (Number(p.savedAt) || 0) > PENDING_TTL_MS) return;
+      Pending.seq = Math.max(Pending.seq, Number(p.seq) || 0);
+      var d = { id: p.id, kind: p.kind, title: p.title, summary: p.summary, lines: [], totals: p.totals || null, createdAt: p.createdAt, data: p.data, restored: true };
+      d.refresh = function (x) { restoreRefresh(x || d); };
+      d.execute = function () { return runRestoredCommit(d); };
+      try { d.refresh(d); } catch (e) {}
+      Pending.map[p.id] = d;
+      revived.push(d);
+    });
+    if (revived.length) {
+      /* کارت‌ها پس از اتصال رابط‌های کاربری (داک/پنجرهٔ صوتی) رندر می‌شوند */
+      setTimeout(function () {
+        revived.forEach(function (d) { fire({ type: "pending", draft: publicDraft(d) }); });
+      }, 1500);
+    }
+  }
+
+  /* ============================================================
      §6  PendingActionStore — پیش‌نویس‌های در انتظار تایید کاربر
      ثبت نهایی فقط با لمس دکمهٔ تایید در کارت رابط کاربری انجام می‌شود.
      ============================================================ */
@@ -945,6 +1175,7 @@
       draft.id = id;
       draft.createdAt = now();
       Pending.map[id] = draft;
+      persistPending();
       return draft;
     },
     get: function (id) { return Pending.map[id] || null; },
@@ -960,24 +1191,38 @@
         d.data = merged;
       }
       if (typeof d.refresh === "function") { try { d.refresh(d); } catch (e) {} }
+      persistPending();
       fire({ type: "pending", draft: publicDraft(d) });
       return { ok: true, draft: publicDraft(d) };
     },
     confirm: function (id) {
       var d = Pending.map[id];
       if (!d) return Promise.resolve({ ok: false, message: "این پیش‌نویس قبلاً ثبت یا لغو شده است" });
-      delete Pending.map[id];
+      if (d._busy) return Promise.resolve({ ok: false, message: "ثبت این پیش‌نویس در حال انجام است" });
       var fn = d.execute || null;
       if (typeof fn !== "function") return Promise.resolve({ ok: false, message: "عملیات اجرایی این پیش‌نویس نامعتبر است" });
+      d._busy = true;
+      /* حذف فقط پس از موفقیت — یک خطای شبکه نباید پیش‌نویس مالی را نابود کند */
       return Promise.resolve().then(fn).then(function (res) {
+        d._busy = false;
+        if (res && res.ok === false) {
+          return Object.assign({ retained: true }, res); /* پیش‌نویس حفظ می‌شود؛ کاربر می‌تواند دوباره تایید کند */
+        }
+        delete Pending.map[id];
+        persistPending();
         fire({ type: "committed", draft: publicDraft(d), result: res });
         return res;
+      }, function (err) {
+        d._busy = false;
+        var msg = (err && (err.message || err.error)) ? String(err.message || err.error) : "خطای نامشخص در ثبت نهایی";
+        return { ok: false, retained: true, message: "ثبت نهایی ناموفق — پیش‌نویس حفظ شد: " + msg };
       });
     },
     cancel: function (id) {
       var d = Pending.map[id];
       if (!d) return Promise.resolve({ ok: false, message: "پیش‌نویس یافت نشد" });
       delete Pending.map[id];
+      persistPending();
       fire({ type: "cancelled", draft: publicDraft(d) });
       return Promise.resolve({ ok: true, cancelled: true });
     },
@@ -990,6 +1235,8 @@
     update: Pending.update,
     activeCount: Pending.activeCount
   };
+
+  restorePending();
 
   function publicDraft(d) {
     return { id: d.id, kind: d.kind, title: d.title, summary: d.summary, lines: clone(d.lines || []), totals: clone(d.totals || null), createdAt: d.createdAt, data: clone(d.data || null) };
@@ -1216,7 +1463,13 @@
     update_product_price: function (args) {
       args = args || {};
       var pid = String(args.productId || "");
-      var ptype = String(args.priceType || "").toUpperCase() === "BUY" ? "BUY" : "SELL";
+      /* نوع قیمت نامعتبر = خطای صریح؛ حدسِ بی‌صدای SELL ممنوع (خطر تغییر فیلد اشتباه) */
+      var ptypeRaw = String(args.priceType == null ? "" : args.priceType).trim().toUpperCase();
+      var ptype;
+      if (!ptypeRaw) { ptype = "SELL"; } /* غایب = پیش‌فرض فروش */
+      else if (ptypeRaw === "BUY" || ptypeRaw === "خرید") { ptype = "BUY"; }
+      else if (ptypeRaw === "SELL" || ptypeRaw === "فروش") { ptype = "SELL"; }
+      else return Promise.resolve({ ok: false, message: "نوع قیمت نامعتبر: «" + String(args.priceType) + "» — فقط BUY (خرید) یا SELL (فروش) مجاز است" });
       var newPrice = PURE.normalizeNumericArg(args.newPrice);
       if (!pid) return Promise.resolve({ ok: false, message: "شناسهٔ کالا داده نشد — ابتدا کالا را جستجو کن" });
       if (newPrice == null || newPrice <= 0) return Promise.resolve({ ok: false, message: "قیمت جدید نامعتبر است: " + String(args.newPrice) });
@@ -1238,15 +1491,8 @@
           dft.summary = "پیش‌نویس تغییر قیمت " + (d.priceType === "BUY" ? "خرید" : "فروش") + " «" + (d.productName || d.productId) + "» به " + fmtPrice(np == null ? 0 : np) + " تومان";
         }
         function runCommit(d) {
-          var np = PURE.normalizeNumericArg(d.newPrice);
-          if (np == null || np <= 0) return Promise.resolve({ ok: false, message: "قیمت جدید نامعتبر است" });
-          var fld = d.priceType === "BUY" ? "buyPrice" : "sellPrice";
-          var body = { id: d.productId };
-          body[fld] = np;
-          return apiFetch("PUT", "/api/crud/product", body).then(function (r) {
-            if (!r.ok) return { ok: false, message: errMsg(r) };
-            return { ok: true, committed: true, action: "price", product: d.productName, priceType: d.priceType === "BUY" ? "خرید" : "فروش", oldPrice: oldPrice, newPrice: np, summary: "قیمت " + (d.priceType === "BUY" ? "خرید" : "فروش") + " «" + d.productName + "» به " + fmtPrice(np) + " تومان تغییر کرد" };
-          });
+          /* منطق ثبت در سطح ماژول است (priceRunCommit)؛ قیمت قبلی زنده از کلوژر پاس می‌شود */
+          return priceRunCommit(Object.assign({}, d, { oldPrice: oldPrice }));
         }
         var draft = {
           title: "تغییر قیمت " + fieldLabel,
@@ -1340,44 +1586,19 @@
           if (String(items[i].title || "").trim() && items[i].count != null && items[i].count > 0) return fillTitles(i + 1);
           return fetchProductById(String(items[i].productId || "")).then(function (p) {
             if (p.ok && p.row && p.row.name && !String(items[i].title || "").trim()) items[i].title = p.row.name;
-            if (items[i].count == null || items[i].count <= 0) items[i].count = 1;
+            if (items[i].count == null || items[i].count <= 0) {
+              /* تعداد حدسی «۱» ممنوع — ردیف باید با تعداد مشخص اصلاح شود */
+              return { error: "ردیف " + (i + 1) + ": تعداد در فاکتور مبنا نامعتبر است («" + String(items[i].count == null ? "" : items[i].count) + "») — تعداد را مشخص کنید" };
+            }
             return fillTitles(i + 1);
           });
         }
 
-        function runCommit(d) {
-          if (!isArr(d.items) || !d.items.length) return Promise.resolve({ ok: false, message: "حداقل یک ردیف کالا لازم است" });
-          for (var i = 0; i < d.items.length; i++) {
-            var it = d.items[i] || {};
-            if (!String(it.productId || "")) return Promise.resolve({ ok: false, message: "ردیف " + (i + 1) + ": شناسهٔ کالا نامعتبر است" });
-            var cnt = PURE.normalizeNumericArg(it.count);
-            if (cnt == null || cnt <= 0) return Promise.resolve({ ok: false, message: "ردیف " + (i + 1) + ": تعداد نامعتبر است" });
+          function runCommit(d) {
+            /* منطق ثبت در سطح ماژول است (storeRunCommit) تا پیش‌نویس‌های
+               بازیابی‌شده از جلسهٔ قبل هم بدون کلوژر قابل اجرا باشند */
+            return storeRunCommit(d);
           }
-          var first = d.items[0];
-          var totalQty = 0;
-          d.items.forEach(function (x) { totalQty += (PURE.normalizeNumericArg(x.count) || 0); });
-          return apiFetch("POST", "/api/store-docs", {
-            kind: d.kind,
-            personId: d.personId || null,
-            date: String(d.date || today),
-            storeId: d.storeId,
-            desc: String(d.desc || "") + (d.invoiceNumber ? (" — بر اساس فاکتور شماره " + d.invoiceNumber + (d.invoiceId ? (" (#" + d.invoiceId + ")") : "")) : ""),
-            items: d.items.map(function (v) { return { productId: String(v.productId), count: PURE.normalizeNumericArg(v.count), text: String(v.title || "") }; })
-          }).then(function (r) {
-            if (!r.ok) return { ok: false, message: errMsg(r) };
-            var doc = (r.json && (r.json.doc || r.json.row)) || {};
-            var productLabel = String(first.title || first.productId);
-            if (d.items.length > 1) productLabel += " +" + (d.items.length - 1) + " ردیف دیگر";
-            return {
-              ok: true, committed: true, action: "store", kind: d.kind, kindLabel: d.kindLabel || kindLabels[d.kind],
-              product: productLabel, count: d.items.length > 1 ? totalQty : (PURE.normalizeNumericArg(first.count) || 0),
-              itemsCount: d.items.length,
-              date: d.date, store: d.storeName || d.storeId, docNumber: doc.number || null,
-              invoiceRef: d.invoiceNumber ? ("فاکتور شماره " + d.invoiceNumber) : "",
-              summary: "سند " + (d.kindLabel || kindLabels[d.kind]) + (d.invoiceNumber ? (" بر اساس فاکتور شماره " + d.invoiceNumber) : "") + " با " + d.items.length + " ردیف در تاریخ " + d.date + " ثبت شد"
-            };
-          });
-        }
 
         function refresh(dft) {
           var d = dft.data || data;
@@ -1475,8 +1696,11 @@
       if (!items.length) return Promise.resolve({ ok: false, message: "حداقل یک ردیف کالا لازم است" });
       if (items.length > MAX_INVOICE_ITEMS) return Promise.resolve({ ok: false, message: "حداکثر " + MAX_INVOICE_ITEMS + " ردیف در یک فاکتور صوتی مجاز است" });
       var invDiscount = PURE.normalizeNumericArg(args.discount) || 0;
-      var payRaw = String(args.payType || "نقدی").trim();
-      var payType = ["نقدی", "نسیه", "کارت"].indexOf(payRaw) >= 0 ? payRaw : "نقدی";
+      var payRaw = String(args.payType == null ? "" : args.payType).trim();
+      var payType;
+      if (!payRaw) { payType = "نقدی"; } /* غایب = پیش‌فرض نقدی */
+      else if (["نقدی", "نسیه", "کارت"].indexOf(payRaw) >= 0) { payType = payRaw; }
+      else return Promise.resolve({ ok: false, message: "نوع تسویهٔ نامعتبر: «" + payRaw + "» — فقط نقدی، نسیه یا کارت مجاز است" });
       var desc = String(args.desc || "").trim();
 
       /* اعتبارسنجی واقعی همهٔ ردیف‌ها (ترتیبی — کوچک و مطمئن) */
@@ -1492,7 +1716,10 @@
           if (!p.ok) return { error: "ردیف " + (i + 1) + ": " + p.message };
           var row = p.row;
           var price = PURE.normalizeNumericArg(it.unitPrice);
+          var priceAssumed = false;
           if (price == null || price <= 0) {
+            /* قیمت داده نشد — قیمت ثبت‌شدهٔ کالا فرض می‌شود و صریحاً اعلام می‌شود */
+            priceAssumed = true;
             price = (kind === "SELL" || kind === "SELL_BACK") ? (Number(row.sellPrice) || 0) : (Number(row.buyPrice) || 0);
           }
           var disc = PURE.normalizeNumericArg(it.discount) || 0;
@@ -1500,7 +1727,7 @@
           tax = (tax == null || tax < 0 || tax > 100) ? 0 : tax;
           validated.push({
             productId: pid, title: row.name, count: count, unitPrice: price,
-            discount: disc, tax: tax,
+            discount: disc, tax: tax, priceAssumed: priceAssumed,
             rowTotal: round0(count * price - disc)
           });
           return validateItem(i + 1);
@@ -1524,7 +1751,7 @@
             desc: desc || ("ثبت صوتی فاکتور " + kindLabel),
             discount: invDiscount,
             items: validated.map(function (v) {
-              return { productId: v.productId, title: v.title, count: v.count, unitPrice: v.unitPrice, discount: v.discount, tax: v.tax };
+              return { productId: v.productId, title: v.title, count: v.count, unitPrice: v.unitPrice, discount: v.discount, tax: v.tax, priceAssumed: !!v.priceAssumed };
             })
           };
 
@@ -1597,7 +1824,10 @@
               { label: "تخفیف کل", value: fmtPrice(disc) + " تومان" },
               { label: "جمع کل نهایی", value: fmtPrice(totals.total) + " تومان" }
             ]);
-            dft.summary = "پیش‌نویس فاکتور " + (d.kindLabel || kindLabel) + (d.walkin ? " بدون نام خریدار (مشتری متفرقه)" : " برای «" + (d.personName || d.personId) + "»") + " با " + rows.length + " ردیف — جمع کل " + fmtPrice(totals.total) + " تومان";
+            var assumedN = 0;
+            var srcItems = isArr(d.items) ? d.items : [];
+            for (var ai = 0; ai < srcItems.length; ai++) { if (srcItems[ai] && srcItems[ai].priceAssumed) assumedN++; }
+            dft.summary = "پیش‌نویس فاکتور " + (d.kindLabel || kindLabel) + (d.walkin ? " بدون نام خریدار (مشتری متفرقه)" : " برای «" + (d.personName || d.personId) + "»") + " با " + rows.length + " ردیف — جمع کل " + fmtPrice(totals.total) + " تومان" + (assumedN ? " — هشدار: قیمت " + assumedN + " ردیف از قیمت ثبت‌شدهٔ کالا فرض شده است" : "");
           }
 
           /* گیت موجودی در لحظهٔ ساخت پیش‌نویس (و دوباره در لحظهٔ ثبت) */
@@ -1628,8 +1858,9 @@
     },
 
     /* ---------- تاریخ و ساعت شمسی دستگاه ---------- */
-    get_today_jalali_info: function () {
-      return Promise.resolve(Object.assign({ ok: true }, PURE.todayJalaliInfo()));
+    get_today_jalali_info: function (args) {
+      args = args || {};
+      return Promise.resolve(Object.assign({ ok: true }, PURE.todayJalaliInfo(null, args.dayOffset)));
     },
 
     /* ---------- ثبت کالا/خدمت جدید (تغییردهنده) ---------- */
@@ -1658,7 +1889,11 @@
           for (var i = 0; i < rows.length; i++) {
             if (PURE.normSearch(rows[i].name) === PURE.normSearch(un)) return { ok: true, id: rows[i].id, name: rows[i].name };
           }
-          if (rows.length) return { ok: true, id: rows[0].id, name: rows[0].name };
+          if (rows.length) {
+            /* حدسِ بی‌صدای اولین نتیجهٔ فازی ممنوع — گزینه‌ها اعلام می‌شود */
+            var opts = rows.slice(0, 4).map(function (x) { return "«" + (x.name == null ? "" : x.name) + "»"; }).join("، ");
+            return { ok: false, message: "واحد «" + un + "» دقیقاً یافت نشد. واحدهای موجود: " + opts + " — نام دقیق واحد را بگویید یا با ویرایش دستی اصلاح کنید" };
+          }
           return apiFetch("POST", "/api/crud/unit", { name: un, status: true }).then(function (c) {
             if (!c.ok || !(c.json && c.json.row)) return { ok: false, message: errMsg(c) || "ساخت واحد شمارش ناموفق بود" };
             return { ok: true, id: c.json.row.id, name: c.json.row.name || un };
@@ -1680,7 +1915,7 @@
           { label: "کد/بارکد", value: (d.serial || d.barcode) ? (d.serial + (d.barcode ? " / " + d.barcode : "")) : "—" },
           { label: "توضیح", value: String(d.desc || "—") }
         ];
-        dft.summary = "پیش‌نویس ثبت " + kl + " جدید «" + (d.name || "") + "»" + (d.kind === "product" ? (" — فروش " + fmtPrice(Number(d.sellPrice) || 0) + " / خرید " + fmtPrice(Number(d.buyPrice) || 0) + " تومان، واحد " + (d.unitName || "عدد")) : (" — قیمت " + fmtPrice(Number(d.sellPrice) || 0) + " تومان"));
+        dft.summary = "پیش‌نویس ثبت " + kl + " جدید «" + (d.name || "") + "»" + (d.kind === "product" ? (" — فروش " + fmtPrice(Number(d.sellPrice) || 0) + " / خرید " + fmtPrice(Number(d.buyPrice) || 0) + " تومان، واحد " + (d.unitName || "عدد")) : (" — قیمت " + fmtPrice(Number(d.sellPrice) || 0) + " تومان")) + (d.kind !== "service" && !(Number(d.sellPrice) > 0) ? " — هشدار: قیمت فروش صفر است" : "");
       }
       function runCommit(d) {
         if (!String(d.name || "").trim()) return Promise.resolve({ ok: false, message: "نام کالا/خدمت نامعتبر است" });
@@ -1808,7 +2043,7 @@
   function normalizeArgs(name, args) {
     args = args || {};
     if (name === "create_invoice_draft_or_commit" && isArr(args.items)) {
-      args.items = args.items.slice(0, MAX_INVOICE_ITEMS);
+      /* برش بی‌صدای ردیف‌ها ممنوع — گارد سقف ۴۰ ردیف در خود ابزار خطای صریح می‌دهد */
       return args;
     }
     var fields = NUMERIC_ARGS[name] || [];
@@ -1961,6 +2196,10 @@
 
   V.runCommand = function (opts) {
     opts = opts || {};
+    /* گارد اجرای هم‌زمان — دو speechFinal پشت‌سرهم یا دو ارسال = دو فاکتور تکراری */
+    if (V._running) {
+      return Promise.resolve({ ok: false, busy: true, message: "دستور قبلی هنوز در حال اجراست — چند لحظه صبر کنید یا آن را لغو کنید" });
+    }
     if (!settings) loadSettings();
     var ai = global.ZenAI;
     if (!ai || typeof ai.generateContent !== "function") {
@@ -2490,7 +2729,7 @@
           ctx.fillText("🎙", cx, cy);
         }
       }
-      rafId = requestAnimationFrame(draw);
+      rafId = (ov && ov.style.display === "none") ? 0 : requestAnimationFrame(draw); /* حلقه فقط وقتی پنجرهٔ صوتی باز است */
     }
     rafId = requestAnimationFrame(draw);
 
@@ -2808,6 +3047,7 @@
 
     V.openVoice = function () {
       ov.style.display = "flex";
+      if (!rafId) rafId = requestAnimationFrame(draw); /* راه‌اندازی دوبارهٔ ویزوالایزر */
       refreshPill();
       refreshHint();
       cards.innerHTML = "";

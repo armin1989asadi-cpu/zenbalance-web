@@ -19,8 +19,15 @@
         x.open("GET", url, true);
         x.responseType = "arraybuffer";
         x.onload = function () {
-          if ((x.status >= 200 && x.status < 300) || x.status === 0) res(new Uint8Array(x.response));
-          else rej(new Error("خطای بارگیری " + url + " (" + x.status + ")"));
+          if ((x.status >= 200 && x.status < 300) || x.status === 0) {
+            var u8 = x.response ? new Uint8Array(x.response) : null;
+            /* پاسخ خالی (مثلاً dict گم‌شده در باندل) نباید «موفق» حساب شود —
+               دیکشنری خالی به‌صورت بی‌صدا متن خالی تولید می‌کرد */
+            if (!u8 || !u8.length) { rej(new Error("فایل خالی یا یافت نشد: " + url)); return; }
+            res(u8);
+            return;
+          }
+          rej(new Error("خطای بارگیری " + url + " (" + x.status + ")"));
         };
         x.onerror = function () { rej(new Error("بارگیری ناموفق: " + url)); };
         x.send();
@@ -265,6 +272,8 @@
         onLog("موتور شناسایی آماده است");
         return true;
       })();
+      /* یک بار شکست نباید engine را برای همیشه مسدود کند — retry از نو بارگیری می‌کند */
+      ready = ready.catch(function (e) { ready = null; throw e; });
       return ready;
     }
 
@@ -320,11 +329,14 @@
       await prepare();
       var rgba, sw, sh;
       if (src && src.width && src.height && src.data && (src.data instanceof Uint8Array || src.data instanceof Uint8ClampedArray)) {
-        rgba = src.data instanceof Uint8ClampedArray ? new Uint8Array(src.data.buffer) : src.data;
+        rgba = src.data instanceof Uint8ClampedArray
+          ? new Uint8Array(src.data.buffer, src.data.byteOffset, src.data.length) /* byteOffset نادیده گرفته نمی‌شود */
+          : src.data;
         sw = src.width; sh = src.height;
       } else {
         var maxSide = 2000;
         var w = src.naturalWidth || src.width, h = src.naturalHeight || src.height;
+        if (!w || !h) throw new Error("تصویر نامعتبر یا بارگیری‌نشده برای بازشناسی"); /* شکست بی‌صدای ۱×۱ ممنوع */
         var sc = Math.min(1, maxSide / Math.max(w, h));
         var cv = document.createElement("canvas");
         cv.width = Math.max(1, Math.round(w * sc)); cv.height = Math.max(1, Math.round(h * sc));

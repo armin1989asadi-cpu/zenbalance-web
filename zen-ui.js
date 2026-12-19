@@ -951,7 +951,7 @@
           else showToast("پنجرهٔ تنظیمات بارگیری نشده است");
         }));
         sec.appendChild(wrapS);
-        if (colMap()["تنظیمات"]) applyCol(true);
+        if (colMap()["تنظیمات"]) applyColS(true); /* applyCol روی gt تعریف‌نشده کرش می‌کرد — منو هرگز باز نمی‌شد */
         listWrap.appendChild(sec);
         return;
       }
@@ -1548,7 +1548,10 @@
         }
       });
       var sec = Number(s.maxSeconds) || (V.MAX_RECORD_SECONDS || 35);
+      /* تایمر باقی‌ماندهٔ جلسهٔ قبل ضبط جدید را زودهنگام قطع می‌داد */
+      if (dock.timer) { clearTimeout(dock.timer); dock.timer = null; }
       dock.timer = setTimeout(function () {
+        dock.timer = null;
         if (dock && dock.phase === "listening") V.stopMicRecording(false);
       }, sec * 1000);
     }
@@ -1613,6 +1616,14 @@
           ed.disabled = false;
           dockBubble((res && res.message) || "ثبت ناموفق", "err");
         }
+      }).catch(function (e) {
+        /* بدون catch، دکمه‌ها برای همیشه غیرفعال می‌ماندند */
+        if (dock) {
+          ok.disabled = false;
+          no.disabled = false;
+          ed.disabled = false;
+          dockBubble("ثبت ناموفق: " + ((e && e.message) || e), "err");
+        }
       });
     });
     no.addEventListener("click", function () {
@@ -1648,7 +1659,7 @@
     } else if (res.action === "store") {
       rows.push(["سند", res.kindLabel || ""]);
       rows.push(["کالا", res.product || ""]);
-      rows.push(["مقدار", String(res.count)]);
+      rows.push(["مقدار", (res.count == null ? "—" : String(res.count))]);
       rows.push(["تاریخ", res.date || ""]);
     } else if (res.action === "price") {
       rows.push(["کالا", res.product || ""]);
@@ -2127,7 +2138,22 @@
     var kids = Array.prototype.slice.call(strip.children);
     kids.forEach(function (tabEl, idx) {
       if (!(tabEl instanceof HTMLElement)) return;
-      var key = (st.tabs[idx] || {}).key;
+      /* هم‌ترازی ایندکسی فقط وقتی معتبر است که عنوان تب با متن DOM بخواند؛
+         وگرنه کلید از روی عنوان پیدا می‌شود — بستن تب اشتباه ممنوع */
+      var meta = st.tabs[idx] || null;
+      if (meta) {
+        var t = (tabEl.textContent || "").trim();
+        var mt = String(meta.title || "").trim();
+        if (mt && t && t.indexOf(mt) < 0) {
+          var foundKey = null;
+          for (var ti = 0; ti < st.tabs.length; ti++) {
+            var tt = String((st.tabs[ti] || {}).title || "").trim();
+            if (tt && t.indexOf(tt) >= 0) { foundKey = st.tabs[ti].key; break; }
+          }
+          meta = foundKey ? { key: foundKey } : null;
+        }
+      }
+      var key = meta && meta.key;
       if (!key) return;
       if (tabEl.getAttribute("data-zen-tabkey") === key && tabEl.querySelector(".zen-tab-x")) return;
       var old = tabEl.querySelector(".zen-tab-x");
@@ -2153,13 +2179,20 @@
   window.zenTabsRefresh = enhanceTabStrip;
 
   /* ---------- ناظر DOM ---------- */
-  var mo = new MutationObserver(function () {
-    ensureHeaderButton();
-    slimHeader();
-    ensureBottomNav();
-    enhanceDashboard();
-    enhanceTabStrip();
-  });
+  /* با rAF فشرده‌سازی شده — هر جهش React نباید پنج اسکن کامل صفحه را راه بیندازد */
+  var moRaf = 0;
+  function moSchedule() {
+    if (moRaf) return;
+    moRaf = requestAnimationFrame(function () {
+      moRaf = 0;
+      ensureHeaderButton();
+      slimHeader();
+      ensureBottomNav();
+      enhanceDashboard();
+      enhanceTabStrip();
+    });
+  }
+  var mo = new MutationObserver(moSchedule);
   function start() {
     ensureHeaderButton();
     slimHeader();
@@ -2284,12 +2317,16 @@
   /* ---------- بارگیری / ذخیره پیکربندی ----------
      نکته: موتور API محلی فقط fetch را رهگیری می‌کند؛ پس همیشه از fetch
      استفاده می‌شود (نه XHR هم‌گام). */
+  var _cxLastRaw = null;
   function loadCx() {
     fetch("/api/settings", { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) {
         try {
           var raw = d && d.settings && d.settings[CX_KEY];
           if (raw) {
+            /* فقط در تغییر واقعی پیکربندی اعمال شود — هر poll یک refreshAll کامل نباشد */
+            if (raw === _cxLastRaw) return;
+            _cxLastRaw = raw;
             var parsed = JSON.parse(raw);
             localStorage.setItem(CACHE_KEY, JSON.stringify(parsed));
             _cfg = deepMerge(defaults(), parsed);
@@ -3367,6 +3404,11 @@
           invSel.appendChild(o);
         });
         toast(res.count + " فاکتور یافت شد");
+      }).catch(function (e) {
+        /* بدون catch، دکمه با متن «در حال دریافت…» قفل می‌ماند */
+        invBtn.disabled = false;
+        invBtn.textContent = "نمایش فاکتورهای باز";
+        toast("دریافت فاکتورهای باز ناموفق بود: " + ((e && e.message) || e));
       });
     });
     invSel.addEventListener("change", function () {
@@ -3539,6 +3581,8 @@
       /* --- تب عمومی و فروش/انبار --- */
       function renderGeneral() {
         while (content.firstChild) content.removeChild(content.firstChild);
+        /* گارد هر تب — باز شدن پنجره با فقط ZenAI نباید روی undefined کرش کند */
+        if (!V || !V.getPrefs) { content.appendChild(h("div", "font-size:13px;color:#dc2626", "ماژول فرمان صوتی بارگیری نشده است — صفحه را بروزرسانی کنید")); return; }
         var p = V.getPrefs();
         content.appendChild(h("div", "font-size:12px;color:#6b7280;margin:0 0 10px 0", "این تنظیمات روی ثبت فاکتور و سند انبار (صوتی و متنی) اعمال می‌شود"));
         content.appendChild(switchRow(
@@ -3558,6 +3602,7 @@
       /* --- تب فرمان صوتی --- */
       function renderVoice() {
         while (content.firstChild) content.removeChild(content.firstChild);
+        if (!V || !V.getSettings) { content.appendChild(h("div", "font-size:13px;color:#dc2626", "ماژول فرمان صوتی بارگیری نشده است — صفحه را بروزرسانی کنید")); return; }
         var s = V.getSettings();
         var methodSel = sel([
           ["GEMINI_AUDIO_HTTP", "ضبط و ارسال به مدل — بالاترین دقت برای فارسی"],
