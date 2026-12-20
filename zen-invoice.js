@@ -76,20 +76,30 @@
       return Promise.resolve(cache);
     }
     if (loading) return loading;
+    /* دادهٔ فاکتور فقط از مسیر رسمی برنامهٔ مبنا: /api/invoices
+       (مسیر /api/crud/invoice در API محلی وجود ندارد و «موجودیت نامعتبر» می‌داد) */
     loading = Promise.all([
-      apiGet("/api/crud/invoice"),
-      apiGet("/api/crud/invoiceItem"),
+      apiGet("/api/invoices"),
       apiGet("/api/crud/person"),
       apiGet("/api/crud/bank"),
       apiGet("/api/crud/store"),
       apiGet("/api/settings").catch(function () { return { settings: {} }; })
     ]).then(function (res) {
-      cache.invoices = (res[0].rows || []).slice();
-      cache.items = (res[1].rows || []).slice();
-      cache.persons = (res[2].rows || []).slice();
-      cache.banks = (res[3].rows || []).slice();
-      cache.stores = (res[4].rows || []).slice();
-      cache.settings = res[5].settings || {};
+      var invRows = (res[0].rows || []).slice();
+      cache.invoices = invRows;
+      /* ردیف‌ها داخل هر فاکتور می‌آیند (include items) — تخت می‌شوند */
+      var flat = [];
+      invRows.forEach(function (inv) {
+        (inv && inv.items ? inv.items : []).forEach(function (it) {
+          if (!it.invoiceId) it.invoiceId = inv.id;
+          flat.push(it);
+        });
+      });
+      cache.items = flat;
+      cache.persons = (res[1].rows || []).slice();
+      cache.banks = (res[2].rows || []).slice();
+      cache.stores = (res[3].rows || []).slice();
+      cache.settings = res[4].settings || {};
       cache.ts = Date.now();
       loading = null;
       return cache;

@@ -1,12 +1,16 @@
 /* zen-bak — پشتیبان‌گیری و بازیابی فقط از طریق فایل .bak
  * =====================================================================
- * دو نوع فایل .bak پشتیبانی می‌شود:
- *   ۱) نسخهٔ پشتیبان خود برنامه (فایل متنی با امضای ZENBAK1) — بازیابی
- *      کامل و سریع از طریق API محلی برنامه (/api/backup).
- *   ۲) فایل پشتیبان (.bak) برنامهٔ مبدأ که در واقع همان DB.mdb با فرمت
- *      Access Jet 4 است؛ این ماژول با موتور zen-mdb (پارسر Jet 4)
- *      جدول‌ها را می‌خواند و با نگاشت کامل به ساختار Zenbalance تبدیل
- *      و ثبت می‌کند.
+ * قالب‌های پذیرفته‌شده (تشخیص خودکار):
+ *   ۱) نسخهٔ پشتیبان خود برنامه (متنی با امضای ZENBAK1) — بازیابی کامل
+ *      از طریق API محلی برنامه (/api/backup).
+ *   ۲) پایگاه‌دادهٔ Access برنامهٔ مبدأ (Jet 4 / ACE) — مستقیم یا با هر
+ *      سرآیند اضافه در ابتدای فایل (اسکن تا ۶۴KB).
+ *   ۳) ظرف ZIP (خروجی Ionic.Zip برنامهٔ مبدأ) — عادی، رمزدار ZipCrypto
+ *      و رمزدار WinZip-AES (با پنجرهٔ رمز)؛ داخل آن MDB یا JSON.
+ *   ۴) ظرف GZip — باز و سپس تشخیص مجدد.
+ *   ۵) 7z / RAR / SQLite — با پیام فارسی روشن رد می‌شود (پشتیبانی نمی‌شود).
+ * خواندن Access با موتور zen-mdb (پارسر Jet 4) انجام و با نگاشت کامل به
+ * ساختار Zenbalance تبدیل و ثبت می‌کند.
  *
  * دو حالت انتقال برای نوع دوم:
  *   • جایگزینی کامل — اطلاعات فعلی پاک و فقط داده‌های فایل .bak ثبت می‌شود
@@ -1190,6 +1194,479 @@
     return s;
   }
 
+  function utf8Bytes(s) {
+    if (typeof TextEncoder === "function") return new TextEncoder().encode(s);
+    var out = [];
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c < 128) out.push(c);
+      else if (c < 2048) { out.push(192 | (c >> 6), 128 | (c & 63)); }
+      else if (c >= 55296 && c < 57344 && i + 1 < s.length) {
+        c = 65536 + ((c - 55296) << 10) + (s.charCodeAt(++i) - 57344);
+        out.push(240 | (c >> 18), 128 | ((c >> 12) & 63), 128 | ((c >> 6) & 63), 128 | (c & 63));
+      } else out.push(224 | (c >> 12), 128 | ((c >> 6) & 63), 128 | (c & 63));
+    }
+    return new Uint8Array(out);
+  }
+
+  function utf8DecodeFrom(u8, a, b) {
+    try { return new TextDecoder("utf-8").decode(u8.subarray(a, b)); } catch (e) {}
+    var s = "", i = a;
+    while (i < b) {
+      var c = u8[i];
+      if (c < 128) { s += String.fromCharCode(c); i++; }
+      else if ((c & 224) === 192) { s += String.fromCharCode(((c & 31) << 6) | (u8[i + 1] & 63)); i += 2; }
+      else if ((c & 240) === 224) { s += String.fromCharCode(((c & 15) << 12) | ((u8[i + 1] & 63) << 6) | (u8[i + 2] & 63)); i += 3; }
+      else {
+        var cp = ((c & 7) << 18) | ((u8[i + 1] & 63) << 12) | ((u8[i + 2] & 63) << 6) | (u8[i + 3] & 63);
+        s += String.fromCharCode(55296 + ((cp - 65536) >> 10), 56320 + ((cp - 65536) & 1023)); i += 4;
+      }
+    }
+    return s;
+  }
+
+  function bytesHex(u8, n) {
+    var s = "", i, m = Math.min(n || 16, u8.length);
+    for (i = 0; i < m; i++) s += (u8[i] < 16 ? "0" : "") + u8[i].toString(16) + (i % 2 ? " " : "");
+    return s.trim();
+  }
+
+  /* ============================================================
+     بخش ۲٫۶ — بازکردن جریان DEFLATE خام (RFC 1951) — خالص، بدون وابستگی
+     ============================================================ */
+  function puffInflate(u8, inStart, inEnd) {
+    var pos = inStart || 0, end = (inEnd === undefined || inEnd > u8.length) ? u8.length : inEnd;
+    var bitbuf = 0, bitcnt = 0;
+    var out = new Uint8Array(Math.max(4096, u8.length));
+    var outLen = 0;
+    var LBASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+    var LEXT = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+    var DBASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+    var DEXT = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+
+    function grow(need) {
+      if (outLen + need <= out.length) return;
+      var cap = out.length;
+      while (cap < outLen + need) cap *= 2;
+      var nout = new Uint8Array(cap);
+      nout.set(out.subarray(0, outLen));
+      out = nout;
+    }
+    function bits(need) {
+      var val = bitbuf;
+      while (bitcnt < need) {
+        if (pos >= end) throw new Error("inflate: out of input");
+        val |= u8[pos++] << bitcnt;
+        bitcnt += 8;
+      }
+      bitbuf = val >>> need;
+      bitcnt -= need;
+      return val & ((1 << need) - 1);
+    }
+    function buildHuff(lengths, n) {
+      var count = new Array(16);
+      for (var i = 0; i < 16; i++) count[i] = 0;
+      var sym = [];
+      for (i = 0; i < n; i++) count[lengths[i]]++;
+      if (count[0] === n) return { count: count, symbol: sym };
+      var left = 1, l;
+      for (l = 1; l <= 15; l++) { left <<= 1; left -= count[l]; if (left < 0) throw new Error("inflate: over-subscribed code"); }
+      var offs = new Array(16);
+      offs[1] = 0;
+      for (l = 1; l < 15; l++) offs[l + 1] = offs[l] + count[l];
+      for (i = 0; i < n; i++) if (lengths[i]) sym[offs[lengths[i]]++] = i;
+      return { count: count, symbol: sym };
+    }
+    function decodeSym(h) {
+      var code = 0, first = 0, index = 0, l, cnt;
+      for (l = 1; l <= 15; l++) {
+        code |= bits(1);
+        cnt = h.count[l];
+        if (code - first < cnt) return h.symbol[index + (code - first)];
+        index += cnt;
+        first = (first + cnt) << 1;
+        code <<= 1;
+      }
+      throw new Error("inflate: bad code");
+    }
+    var litHuff = null, distHuff = null;
+    function makeFixed() {
+      var ll = new Array(288), i;
+      for (i = 0; i < 144; i++) ll[i] = 8;
+      for (; i < 256; i++) ll[i] = 9;
+      for (; i < 280; i++) ll[i] = 7;
+      for (; i < 288; i++) ll[i] = 8;
+      litHuff = buildHuff(ll, 288);
+      var dl = new Array(30);
+      for (i = 0; i < 30; i++) dl[i] = 5;
+      distHuff = buildHuff(dl, 30);
+    }
+    function makeDynamic() {
+      var order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+      var nlen = bits(5) + 257, ndist = bits(5) + 1, ncode = bits(4) + 4;
+      if (nlen > 286 || ndist > 30) throw new Error("inflate: bad counts");
+      var cl = new Array(19);
+      for (var i = 0; i < 19; i++) cl[i] = 0;
+      for (i = 0; i < ncode; i++) cl[order[i]] = bits(3);
+      var clH = buildHuff(cl, 19);
+      var ll = new Array(nlen + ndist), idx = 0;
+      while (idx < nlen + ndist) {
+        var s = decodeSym(clH);
+        if (s < 16) { ll[idx++] = s; continue; }
+        var rep = 0, val = 0;
+        if (s === 16) { if (idx === 0) throw new Error("inflate: no last len"); val = ll[idx - 1]; rep = 3 + bits(2); }
+        else if (s === 17) { val = 0; rep = 3 + bits(3); }
+        else { val = 0; rep = 11 + bits(7); }
+        while (rep-- && idx < nlen + ndist) ll[idx++] = val;
+      }
+      if (ll[256] === 0) throw new Error("inflate: missing EOB code");
+      litHuff = buildHuff(ll, nlen);
+      distHuff = buildHuff(ll.slice(nlen), ndist);
+    }
+    function stored() {
+      bitbuf = 0; bitcnt = 0;
+      if (pos + 4 > end) throw new Error("inflate: bad stored block");
+      var len = u8[pos] | (u8[pos + 1] << 8);
+      if (pos + 4 + len > end) throw new Error("inflate: stored overflow");
+      grow(len);
+      out.set(u8.subarray(pos + 4, pos + 4 + len), outLen);
+      outLen += len;
+      pos += 4 + len;
+    }
+    function codes() {
+      while (true) {
+        var sym = decodeSym(litHuff);
+        if (sym < 256) { grow(1); out[outLen++] = sym; }
+        else if (sym === 256) return;
+        else {
+          sym -= 257;
+          if (sym >= 29) throw new Error("inflate: bad length code");
+          var len = LBASE[sym] + (LEXT[sym] ? bits(LEXT[sym]) : 0);
+          var ds = decodeSym(distHuff);
+          if (ds >= 30) throw new Error("inflate: bad distance code");
+          var dist = DBASE[ds] + (DEXT[ds] ? bits(DEXT[ds]) : 0);
+          if (dist > outLen) throw new Error("inflate: distance too far");
+          grow(len);
+          var from = outLen - dist;
+          while (len--) { out[outLen++] = out[from++]; }
+        }
+      }
+    }
+    do {
+      var last = bits(1), type = bits(2);
+      if (type === 0) stored();
+      else if (type === 1) { makeFixed(); codes(); }
+      else if (type === 2) { makeDynamic(); codes(); }
+      else throw new Error("inflate: bad block type");
+    } while (!last);
+    return out.subarray(0, outLen);
+  }
+
+  /* --- GZip (RFC 1952) --- */
+  function gunzipBytes(u8) {
+    if (u8.length < 18 || u8[0] !== 0x1f || u8[1] !== 0x8b || u8[2] !== 8) throw new Error("gzip: header mismatch");
+    var flg = u8[3], p = 10;
+    if (flg & 4) { p += 2 + (u8[p] | (u8[p + 1] << 8)); }
+    if (flg & 8) { while (p < u8.length && u8[p]) p++; p++; }
+    if (flg & 16) { while (p < u8.length && u8[p]) p++; p++; }
+    if (flg & 2) p += 2;
+    if (p >= u8.length) throw new Error("gzip: truncated header");
+    return puffInflate(u8, p, u8.length);
+  }
+
+  /* --- ZIP (PK — خروجی Ionic.Zip اپ مبدأ) --- */
+  function zipReadEntries(u8) {
+    var i = u8.length - 22, minPos = Math.max(0, u8.length - 22 - 65557), eocd = -1;
+    for (; i >= minPos; i--) {
+      if (u8[i] === 0x50 && u8[i + 1] === 0x4b && u8[i + 2] === 0x05 && u8[i + 3] === 0x06) { eocd = i; break; }
+    }
+    if (eocd < 0) throw new Error("zip: EOCD not found");
+    function u16(o) { return u8[o] | (u8[o + 1] << 8); }
+    function u32(o) { return ((u8[o] | (u8[o + 1] << 8) | (u8[o + 2] << 16) | (u8[o + 3] << 24)) >>> 0); }
+    var total = u16(eocd + 10);
+    var cdSize = u32(eocd + 12), cdOff = u32(eocd + 16);
+    var delta = eocd - cdSize - cdOff;
+    if (delta < 0) delta = 0;
+    var p = cdOff + delta, entries = [];
+    for (var k = 0; k < total && p + 46 <= u8.length; k++) {
+      if (!(u8[p] === 0x50 && u8[p + 1] === 0x4b && u8[p + 2] === 0x01 && u8[p + 3] === 0x02)) break;
+      var flags = u16(p + 8), method = u16(p + 10);
+      var csize = u32(p + 20), usize = u32(p + 24);
+      var nameLen = u16(p + 28), extraLen = u16(p + 30), commentLen = u16(p + 32);
+      var lho = u32(p + 42), crc = u32(p + 16), modT = u16(p + 12);
+      var name = utf8DecodeFrom(u8, p + 46, p + 46 + nameLen);
+      var aes = null, q = p + 46 + nameLen, qEnd = q + extraLen;
+      while (q + 4 <= qEnd) {
+        var hid = u16(q), hsz = u16(q + 2);
+        if (hid === 0x9901 && hsz >= 7) aes = { strength: u8[q + 8], realMethod: u16(q + 9) };
+        q += 4 + hsz;
+      }
+      entries.push({ name: name, flags: flags, method: method, csize: csize, usize: usize, lho: lho + delta, crc: crc, modT: modT, aes: aes });
+      p += 46 + nameLen + extraLen + commentLen;
+    }
+    return entries;
+  }
+
+  /* رمزگذاری سنتی ZIP (ZipCrypto) — همگام */
+  function zipCryptoDecrypt(data, password, crc, modT) {
+    var keys = [0x12345678, 0x23456789, 0x34567890];
+    /* به‌روزرسانی کامل PKWARE — هر سه کلید */
+    function upd(c) {
+      keys[0] = ((keys[0] >>> 8) ^ CRC32_TAB[(keys[0] ^ c) & 0xff]) >>> 0;
+      keys[1] = (keys[1] + (keys[0] & 0xff)) >>> 0;
+      keys[1] = (Math.imul(keys[1], 134775817) + 1) >>> 0;
+      keys[2] = ((keys[2] >>> 8) ^ CRC32_TAB[(keys[2] ^ ((keys[1] >>> 24) & 0xff)) & 0xff]) >>> 0;
+    }
+    var pw = utf8Bytes(password);
+    for (var i = 0; i < pw.length; i++) upd(pw[i]);
+    var out = new Uint8Array(data.length);
+    for (i = 0; i < data.length; i++) {
+      /* بایت کلید مطابق ZIP: t = keys[1]|2 ؛ kb = ((t*(t^1))>>>8)&0xff */
+      var t = (keys[1] & 0xffff) | 2;
+      var kb = ((t * (t ^ 1)) >>> 8) & 0xff;
+      var d = data[i] ^ kb;
+      upd(d);
+      out[i] = d;
+    }
+    /* صحت سرآیند ۱۲ بایتی: بایت آخر با CRC یا ساعت فایل */
+    var chk = out[11];
+    var a = (crc >>> 24) & 0xff, b = (modT >> 8) & 0xff;
+    if (chk !== a && chk !== b) throw new Error("zip: wrong password");
+    return out.subarray(12);
+  }
+  var CRC32_TAB = (function () {
+    var t = new Array(256);
+    for (var n = 0; n < 256; n++) {
+      var c = n;
+      for (var k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+
+  /* رمزگذاری AES وین‌زیپ — خالص JS با شمارندهٔ لیتل‌اندین (مطابق Ionic.Zip/WinZip واقعی) */
+  var AES_SBOX = (function () {
+    function rotl8(x, b) { return (((x << b) | (x >>> (8 - b))) & 0xff); }
+    var s = new Uint8Array(256);
+    var p = 1, q = 1;
+    do {
+      p = (p ^ ((p << 1) & 0xff) ^ ((p & 0x80) ? 0x1b : 0)) & 0xff; /* p *= 3 */
+      q = (q ^ ((q << 1) & 0xff)) & 0xff;
+      q = (q ^ ((q << 2) & 0xff)) & 0xff;
+      q = (q ^ ((q << 4) & 0xff)) & 0xff;
+      if (q & 0x80) q = (q ^ 0x09) & 0xff; /* q *= 254 */
+      var x = (q ^ rotl8(q, 1) ^ rotl8(q, 2) ^ rotl8(q, 3) ^ rotl8(q, 4)) & 0xff;
+      s[p] = (x ^ 0x63) & 0xff;
+    } while (p !== 1);
+    s[0] = 0x63;
+    return s;
+  })();
+  function aesExpandKey(key) {
+    var nk = key.length >> 2;
+    var nr = nk + 6;
+    var w = new Uint32Array(4 * (nr + 1));
+    for (var i = 0; i < nk; i++) {
+      w[i] = ((key[4 * i] << 24) | (key[4 * i + 1] << 16) | (key[4 * i + 2] << 8) | key[4 * i + 3]) >>> 0;
+    }
+    var rcon = 1;
+    function xt(a) { return ((a << 1) ^ ((a & 0x80) ? 0x11b : 0)) & 0xff; }
+    for (i = nk; i < 4 * (nr + 1); i++) {
+      var t = w[i - 1];
+      if (i % nk === 0) {
+        t = ((t << 8) | (t >>> 24)) >>> 0;
+        t = ((AES_SBOX[(t >>> 24) & 0xff] << 24) | (AES_SBOX[(t >>> 16) & 0xff] << 16) | (AES_SBOX[(t >>> 8) & 0xff] << 8) | AES_SBOX[t & 0xff]) >>> 0;
+        t = (t ^ ((rcon << 24) >>> 0)) >>> 0;
+        rcon = xt(rcon);
+      } else if (nk > 6 && (i % nk) === 4) {
+        t = ((AES_SBOX[(t >>> 24) & 0xff] << 24) | (AES_SBOX[(t >>> 16) & 0xff] << 16) | (AES_SBOX[(t >>> 8) & 0xff] << 8) | AES_SBOX[t & 0xff]) >>> 0;
+      }
+      w[i] = ((w[i - nk] ^ t) >>> 0);
+    }
+    return { w: w, nr: nr };
+  }
+  function aesAddRoundKey(st, w, round) {
+    for (var c = 0; c < 4; c++) {
+      var k = w[round * 4 + c];
+      st[4 * c] ^= (k >>> 24) & 0xff;
+      st[4 * c + 1] ^= (k >>> 16) & 0xff;
+      st[4 * c + 2] ^= (k >>> 8) & 0xff;
+      st[4 * c + 3] ^= k & 0xff;
+    }
+  }
+  function aesSubBytes(st) {
+    for (var i = 0; i < 16; i++) st[i] = AES_SBOX[st[i]];
+  }
+  function aesShiftRows(st) {
+    var t;
+    /* سطر ۱: چرخش به چپ ۱ */
+    t = st[1]; st[1] = st[5]; st[5] = st[9]; st[9] = st[13]; st[13] = t;
+    /* سطر ۲: چرخش به چپ ۲ */
+    t = st[2]; st[2] = st[10]; st[10] = t;
+    t = st[6]; st[6] = st[14]; st[14] = t;
+    /* سطر ۳: چرخش به چپ ۳ (راست ۱) */
+    t = st[3]; st[3] = st[15]; st[15] = st[11]; st[11] = st[7]; st[7] = t;
+  }
+  function aesMixColumns(st) {
+    function xt(a) { return ((a << 1) ^ ((a & 0x80) ? 0x11b : 0)) & 0xff; }
+    for (var c = 0; c < 4; c++) {
+      var a = st[4 * c], b = st[4 * c + 1], d = st[4 * c + 2], e = st[4 * c + 3];
+      /* [2 3 1 1; 1 2 3 1; 1 1 2 3; 3 1 1 2] × [a b d e] */
+      st[4 * c] = (xt(a) ^ (xt(b) ^ b) ^ d ^ e) & 0xff;
+      st[4 * c + 1] = (a ^ xt(b) ^ (xt(d) ^ d) ^ e) & 0xff;
+      st[4 * c + 2] = (a ^ b ^ xt(d) ^ (xt(e) ^ e)) & 0xff;
+      st[4 * c + 3] = ((xt(a) ^ a) ^ b ^ d ^ xt(e)) & 0xff;
+    }
+  }
+  function aesEncryptBlock(ctx, input, out, outOff) {
+    var st = new Uint8Array(16);
+    st.set(input.subarray ? input.subarray(0, 16) : input);
+    aesAddRoundKey(st, ctx.w, 0);
+    for (var round = 1; round < ctx.nr; round++) {
+      aesSubBytes(st);
+      aesShiftRows(st);
+      aesMixColumns(st);
+      aesAddRoundKey(st, ctx.w, round);
+    }
+    aesSubBytes(st);
+    aesShiftRows(st);
+    aesAddRoundKey(st, ctx.w, ctx.nr);
+    out.set(st, outOff);
+  }
+  function aesCtrXor(key, data, start, end) {
+    /* شمارندهٔ ۱۲۸بیت لیتل‌اندین از ۱ — مطابق Counter.new(nbits=128, little_endian=True) پایتون و Ionic.Zip */
+    var ctx = aesExpandKey(key);
+    var cnt = new Uint8Array(16);
+    cnt[0] = 1;
+    var out = new Uint8Array(end - start);
+    var ks = new Uint8Array(16);
+    for (var off = start; off < end; off += 16) {
+      aesEncryptBlock(ctx, cnt, ks, 0);
+      var n = Math.min(16, end - off);
+      for (var i = 0; i < n; i++) out[off - start + i] = data[off + i] ^ ks[i];
+      /* افزایش لیتل‌اندین */
+      for (var c = 0; c < 16; c++) {
+        cnt[c] = (cnt[c] + 1) & 0xff;
+        if (cnt[c] !== 0) break;
+      }
+    }
+    return out;
+  }
+  /* PBKDF2-HMAC-SHA1 — ۱۰۰۰ تکرار */
+  function deriveAesKey(pw, salt, dkLen) {
+    return Promise.resolve().then(function () {
+      var blockCount = Math.ceil(dkLen / 20);
+      var out = new Uint8Array(dkLen);
+      for (var blk = 1; blk <= blockCount; blk++) {
+        var acc = new Uint8Array(salt.length + 4);
+        acc.set(salt);
+        acc[salt.length] = 0; acc[salt.length + 1] = 0; acc[salt.length + 2] = 0; acc[salt.length + 3] = blk;
+        var prev = hmacSha1Sync(pw, acc);
+        var x = new Uint8Array(20);
+        x.set(prev);
+        for (var it = 1; it < 1000; it++) {
+          prev = hmacSha1Sync(pw, prev);
+          for (var t = 0; t < 20; t++) x[t] ^= prev[t];
+        }
+        var off = (blk - 1) * 20;
+        for (var j = 0; j < 20 && off + j < dkLen; j++) out[off + j] = x[j];
+      }
+      return out;
+    });
+  }
+  /* SHA-1 همگام (پیاده‌سازی کلاسیک) */
+  function sha1Sync(msg) {
+    function rol(n, b) { return ((n << b) | (n >>> (32 - b))) >>> 0; }
+    var h0 = 0x67452301, h1 = 0xEFCDAB89, h2 = 0x98BADCFE, h3 = 0x10325476, h4 = 0xC3D2E1F0;
+    var len = msg.length;
+    var padded = new Uint8Array((((len + 8) >> 6) + 1) * 64);
+    padded.set(msg);
+    padded[len] = 0x80;
+    var bitLen = len * 8;
+    padded[padded.length - 4] = (bitLen >>> 24) & 0xff;
+    padded[padded.length - 3] = (bitLen >>> 16) & 0xff;
+    padded[padded.length - 2] = (bitLen >>> 8) & 0xff;
+    padded[padded.length - 1] = bitLen & 0xff;
+    var w = new Array(80);
+    for (var i = 0; i < padded.length; i += 64) {
+      for (var j = 0; j < 16; j++) {
+        w[j] = ((padded[i + 4 * j] << 24) | (padded[i + 4 * j + 1] << 16) | (padded[i + 4 * j + 2] << 8) | padded[i + 4 * j + 3]) >>> 0;
+      }
+      for (j = 16; j < 80; j++) w[j] = rol(w[j - 3] ^ w[j - 8] ^ w[j - 14] ^ w[j - 16], 1);
+      var a = h0, b = h1, c = h2, d = h3, e = h4, f, k, temp;
+      for (j = 0; j < 80; j++) {
+        if (j < 20) { f = (b & c) | (~b & d); k = 0x5A827999; }
+        else if (j < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1; }
+        else if (j < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC; }
+        else { f = b ^ c ^ d; k = 0xCA62C1D6; }
+        temp = (rol(a, 5) + (f >>> 0) + e + k + w[j]) >>> 0;
+        e = d; d = c; c = rol(b, 30); b = a; a = temp;
+      }
+      h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0; h4 = (h4 + e) >>> 0;
+    }
+    var out = new Uint8Array(20);
+    [h0, h1, h2, h3, h4].forEach(function (v, idx) {
+      out[idx * 4] = (v >>> 24) & 0xff; out[idx * 4 + 1] = (v >>> 16) & 0xff; out[idx * 4 + 2] = (v >>> 8) & 0xff; out[idx * 4 + 3] = v & 0xff;
+    });
+    return out;
+  }
+  function hmacSha1Sync(key, msg) {
+    var blockLen = 64;
+    var k0 = key.length > blockLen ? sha1Sync(key) : key;
+    var k = new Uint8Array(blockLen);
+    k.set(k0); /* صفر-padding — کلید هرگز چرخه‌ای تکرار نمی‌شود */
+    var ipad = new Uint8Array(blockLen), opad = new Uint8Array(blockLen);
+    for (var i = 0; i < blockLen; i++) {
+      ipad[i] = (k[i] ^ 0x36) & 0xff;
+      opad[i] = (k[i] ^ 0x5c) & 0xff;
+    }
+    var innerMsg = new Uint8Array(blockLen + msg.length);
+    innerMsg.set(ipad); innerMsg.set(msg, blockLen);
+    var inner = sha1Sync(innerMsg);
+    var outerMsg = new Uint8Array(blockLen + 20);
+    outerMsg.set(opad); outerMsg.set(inner, blockLen);
+    return sha1Sync(outerMsg);
+  }
+  function aesZipDecrypt(u8, e, password) {
+    var keyBits = e.aes.strength === 1 ? 128 : e.aes.strength === 2 ? 192 : 256;
+    var keyLen = keyBits >> 3;
+    function lhOffsets() {
+      var lh = e.lho;
+      function u16(o) { return u8[o] | (u8[o + 1] << 8); }
+      var nameLen = u16(lh + 26), extraLen = u16(lh + 28);
+      return lh + 30 + nameLen + extraLen;
+    }
+    var start = lhOffsets();
+    var raw = u8.subarray(start, start + e.csize);
+    var saltLen = keyLen >> 1;
+    var salt = raw.subarray(0, saltLen);
+    var verify = raw.subarray(saltLen, saltLen + 2);
+    var data = raw.subarray(saltLen + 2, raw.length - 10);
+    var authStored = raw.subarray(raw.length - 10);
+    var dkLen = 2 * keyLen + 2;
+    return deriveAesKey(utf8Bytes(password), salt, dkLen).then(function (kv) {
+      var aesKey = kv.subarray(0, keyLen);
+      var macKey = kv.subarray(keyLen, 2 * keyLen);
+      var pwVerify = kv.subarray(2 * keyLen, 2 * keyLen + 2);
+      if (pwVerify[0] !== verify[0] || pwVerify[1] !== verify[1]) throw new Error("zip-aes: wrong password");
+      var mac = hmacSha1Sync(macKey, data); /* روی متن رمز شده */
+      for (var i = 0; i < 10; i++) if (mac[i] !== authStored[i]) throw new Error("zip-aes: auth mismatch");
+      return aesCtrXor(aesKey, data, 0, data.length);
+    });
+  }
+
+  /* --- امضای پایگاه‌دادهٔ Access در هر جابه‌جایی --- */
+  function sniffMdbOffset(u8, limit) {
+    var m = Math.min(limit || 8192, u8.length - 19);
+    for (var i = 0; i <= m; i++) {
+      if (u8[i] === 0x00 && u8[i + 1] === 0x01 && u8[i + 2] === 0x00 && u8[i + 3] === 0x00 &&
+          u8[i + 4] === 0x53 && u8[i + 5] === 0x74 && u8[i + 6] === 0x61) {
+        var t = latin1At(u8, i + 4, 15);
+        if (/^Standard (Jet DB|ACE DB)/.test(t)) return i;
+      }
+    }
+    return -1;
+  }
+
   function zenBakDetect(buf) {
     var u8 = new Uint8Array(buf);
     var hasMagic = u8.length > ZENBAK_MAGIC.length;
@@ -1220,17 +1697,161 @@
     if (u8.length && (u8[0] === 0x7B || u8[0] === 0xEF)) {
       var z2 = tryZenbak(u8[0] === 0xEF ? 3 : 0); /* BOM */
       if (z2) return z2;
-      return null;
     }
-    /* امضای پایگاه‌دادهٔ Access — Jet 4 / ACE */
+    /* امضای پایگاه‌دادهٔ Access در ابتدای فایل (سرآیند استاندارد در بایت ۰ است) */
     var sig4 = latin1At(u8, 4, 15), sig0 = latin1At(u8, 0, 15);
     if (/^Standard (Jet DB|ACE DB)/.test(sig4) || /^Standard (Jet DB|ACE DB)/.test(sig0)) {
-      return { type: "mdb" };
+      return { type: "mdb", offset: 0 };
     }
+    /* ZIP — خروجی Ionic.Zip اپ مبدأ */
+    if (u8.length > 4 && u8[0] === 0x50 && u8[1] === 0x4b && (u8[2] === 3 || u8[2] === 5 || u8[2] === 7)) {
+      return { type: "zip", offset: 0 };
+    }
+    /* GZip */
+    if (u8.length > 10 && u8[0] === 0x1f && u8[1] === 0x8b && u8[2] === 8) {
+      return { type: "gzip", offset: 0 };
+    }
+    /* اسکن عمیق: سرآیند اضافه پیش از دادهٔ اصلی (تا ۶۴KB) */
+    var deep = Math.min(65536, u8.length);
+    var mo = sniffMdbOffset(u8, deep);
+    if (mo >= 0) return { type: "mdb", offset: mo };
+    for (i = 0; i + 4 < deep; i++) {
+      if (u8[i] === 0x50 && u8[i + 1] === 0x4b && (u8[i + 2] === 3 || u8[i + 2] === 5 || u8[i + 2] === 7) && (u8[i + 3] === 4 || u8[i + 3] === 6 || u8[i + 3] === 8)) {
+        return { type: "zip", offset: i };
+      }
+      if (u8[i] === 0x1f && u8[i + 1] === 0x8b && u8[i + 2] === 8) {
+        return { type: "gzip", offset: i };
+      }
+    }
+    /* قالب‌های فشردهٔ شناخته‌شدهٔ غیرقابل پشتیبانی */
+    if (u8.length > 6 && u8[0] === 0x37 && u8[1] === 0x7a && u8[2] === 0xbc && u8[3] === 0xaf) return { type: "7z" };
+    if (u8.length > 7 && u8[0] === 0x52 && u8[1] === 0x61 && u8[2] === 0x72 && u8[3] === 0x21) return { type: "rar" };
+    if (u8.length > 16 && latin1At(u8, 0, 16) === "SQLite format 3\0") return { type: "sqlite" };
     return null;
   }
   CORE.zenBakDetect = zenBakDetect;
   root.zenBakDetect = zenBakDetect;
+
+  /* ============================================================
+     بخش ۲٫۷ — بازکردن ظرف‌های پشتیبان (نامتقارن): ZIP / GZip / MDB
+     خروجی: {kind:"zenbak", tables} | {kind:"mdb", u8}
+            | {kind:"needpassword", reason}  | خطا با توضیح فارسی
+     ============================================================ */
+  function diagOf(u8, f) {
+    return "حجم فایل: " + u8.length + " بایت" + (f ? "، نام: " + f : "") + "، بایت‌های آغازین: " + bytesHex(u8, 16);
+  }
+  function mdbSized(u8, offset) {
+    return { kind: "mdb", u8: u8.subarray(offset || 0), container: (offset ? "mdb-prefixed" : "mdb") };
+  }
+  function pickZipEntry(entries) {
+    var cands = entries.filter(function (e) { return !e.name.endsWith("/") && (e.usize > 0 || e.csize > 0); });
+    /* اولویت: پسوند پایگاه‌داده / پشتیبان، سپس بزرگ‌ترین */
+    cands.sort(function (a, b) {
+      function score(e) {
+        var n = e.name.toLowerCase();
+        if (/\.mdb$/.test(n) || /\.accdb$/.test(n)) return 0;
+        if (/\.bak$/.test(n)) return 1;
+        if (/\.dat$/.test(n)) return 2;
+        return 5;
+      }
+      return (score(a) - score(b)) || (b.usize - a.usize);
+    });
+    return cands[0] || null;
+  }
+  function zipEntryBytes(u8, e, password) {
+    if ((e.flags & 1) && !e.aes && !password) throw new Error("NEEDPW");
+    function u16(o) { return u8[o] | (u8[o + 1] << 8); }
+    var lh = e.lho;
+    if (!(u8[lh] === 0x50 && u8[lh + 1] === 0x4b && u8[lh + 2] === 0x03 && u8[lh + 3] === 0x04)) throw new Error("zip: bad local header");
+    var nameLen = u16(lh + 26), extraLen = u16(lh + 28);
+    var dataStart = lh + 30 + nameLen + extraLen;
+    var data = u8.subarray(dataStart, dataStart + e.csize);
+    if (e.aes && (e.flags & 1)) {
+      /* نامتقارن — فقط از مسیر aesZipDecrypt */
+      return null;
+    }
+    if (e.flags & 1) {
+      if (!password) throw new Error("NEEDPW");
+      var d = zipCryptoDecrypt(data, password, e.crc, e.modT);
+      return (e.method === 8) ? puffInflate(d, 0, d.length) : d;
+    }
+    if (e.method === 0) return data;
+    if (e.method === 8) return puffInflate(u8, dataStart, dataStart + e.csize);
+    throw new Error("zip: روش فشرده‌سازی پشتیبانی نمی‌شود (method=" + e.method + ")");
+  }
+  function unwrapOne(u8, offset, password, depth) {
+    var seg = offset ? u8.subarray(offset) : u8;
+    var det = zenBakDetect(seg.buffer.slice(seg.byteOffset, seg.byteOffset + seg.length));
+    if (!det) throw new Error("UNKNOWN " + diagOf(seg, ""));
+    if (det.type === "zenbak") return { kind: "zenbak", tables: det.tables };
+    if (det.type === "mdb") return mdbSized(seg, det.offset || 0);
+    if (det.type === "gzip") {
+      if (depth >= 2) throw new Error("DEPTH");
+      var inner = gunzipBytes(seg);
+      return unwrapOne(inner, 0, password, depth + 1);
+    }
+    if (det.type === "zip") {
+      if (depth >= 2) throw new Error("DEPTH");
+      var entries = zipReadEntries(seg);
+      if (!entries.length) throw new Error("zip: فایل خالی است — " + diagOf(seg, ""));
+      var anyEnc = entries.some(function (e) { return (e.flags & 1) !== 0; });
+      var anyAes = entries.some(function (e) { return e.aes && (e.flags & 1); });
+      var e = pickZipEntry(entries);
+      if (!e) throw new Error("zip: ردیف معتبر پیدا نشد — " + entries.map(function (x) { return x.name; }).slice(0, 8).join("، "));
+      if (anyEnc && !password) return { kind: "needpassword", reason: anyAes ? "aes" : "zip", names: entries.map(function (x) { return x.name; }) };
+      if (e.aes && (e.flags & 1)) {
+        if (typeof crypto === "undefined" || !crypto.subtle) {
+          /* crypto.subtle لازم نیست — AES خالص JS است؛ فقط محیط بدون Uint8Array نباید برسد */
+        }
+        return aesZipDecrypt(seg, e, password).then(function (plain) {
+          /* روش فشرده‌سازی واقعی داخل فیلد AES است (۹۹ در سرآیند، روش اصلی جدا) */
+          var bytes = (e.aes.realMethod === 8) ? puffInflate(plain, 0, plain.length) : plain;
+          return unwrapOne(bytes, 0, password, depth + 1);
+        });
+      }
+      var bytes = zipEntryBytes(seg, e, password);
+      return unwrapOne(bytes, 0, password, depth + 1);
+    }
+    throw new Error("FORMAT " + det.type + " — " + diagOf(seg, ""));
+  }
+  function zenBakUnwrap(buf, password) {
+    var u8 = new Uint8Array(buf);
+    return Promise.resolve().then(function () {
+      return unwrapOne(u8, 0, password || null, 0);
+    }).catch(function (e) {
+      if (e && /^NEEDPW/.test(e.message)) return { kind: "needpassword", reason: "zip" };
+      var msg = (e && e.message) || "خواندن فایل ناموفق بود";
+      if (/^UNKNOWN/.test(msg)) {
+        throw new Error("این فایل یک نسخهٔ پشتیبان معتبر .bak نیست — " + diagOf(u8, "") + " — فایل پشتیبان (.bak) را از برنامهٔ مبدأ تهیه کنید");
+      }
+      if (/^FORMAT 7z/.test(msg)) throw new Error("فایل پشتیبان با فشرده‌ساز 7-Zip ساخته شده و در این نسخه پشتیبانی نمی‌شود — لطفاً نسخهٔ پشتیبان را بدون 7z تهیه کنید");
+      if (/^FORMAT rar/.test(msg)) throw new Error("فایل پشتیبان با RAR ساخته شده و در این نسخه پشتیبانی نمی‌شود");
+      if (/^FORMAT sqlite/.test(msg)) throw new Error("فایل از نوع پایگاه‌دادهٔ SQLite است — نسخهٔ پشتیبان این برنامه از نوع Access یا ZIP آن است");
+      if (/^DEPTH/.test(msg)) throw new Error("فایل پشتیبان چندلایه است و باز نشد — " + diagOf(u8, ""));
+      if (/wrong password/.test(msg)) return { kind: "needpassword", reason: "zip", wrong: true };
+      throw e;
+    });
+  }
+  CORE.zenBakUnwrap = zenBakUnwrap;
+  CORE.__test = {
+    sha1Sync: sha1Sync,
+    hmacSha1Sync: hmacSha1Sync,
+    deriveAesKey: deriveAesKey,
+    aesCtrXor: aesCtrXor,
+    aesExpandKey: aesExpandKey,
+    aesEncryptBlock: aesEncryptBlock,
+    zipCryptoDecrypt: zipCryptoDecrypt
+  };
+  root.zenBakUnwrap = zenBakUnwrap;
+  CORE.puffInflate = puffInflate;
+  CORE.gunzipBytes = gunzipBytes;
+  CORE.zipReadEntries = zipReadEntries;
+  CORE.zipEntryBytes = zipEntryBytes;
+  CORE.sniffMdbOffset = sniffMdbOffset;
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = CORE;
+  }
+
 
   /* ============================================================
      بخش ۳ — رابط کاربری (فقط در مرورگر)
@@ -1575,30 +2196,74 @@
     var hint = h("div", "font-size:11px;color:#9ca3af;line-height:1.7;margin:8px 0 0 0",
       "خواندن فایل کاملاً داخل همین صفحه و بدون ارسال به هیچ سروری انجام می‌شود؛ فایل‌های غیر از نسخهٔ پشتیبان معتبر .bak پذیرفته نمی‌شوند.");
     c2.appendChild(hint);
+
+    /* پنجرهٔ کوچک رمز نسخهٔ پشتیبان (وقتی فایل ZIP رمزدار باشد) */
+    function askBakPassword(wrong, cb) {
+      var ov = doc.createElement("div");
+      ov.style.cssText = "position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:99990;display:flex;align-items:center;justify-content:center;padding:14px;direction:rtl";
+      var box = doc.createElement("div");
+      box.style.cssText = "background:#fff;border-radius:16px;width:420px;max-width:92vw;padding:18px;box-shadow:0 18px 60px rgba(0,0,0,.3)";
+      var ttl = h("div", "font-size:14px;font-weight:700;color:#111827;margin-bottom:6px", wrong ? "رمز نادرست بود — دوباره وارد کنید" : "رمز نسخهٔ پشتیبان");
+      var dsc = h("div", "font-size:12px;color:#6b7280;line-height:1.8;margin-bottom:10px", "این فایل .bak با رمز محافظت شده است؛ رمزِ همان هنگام تهیهٔ پشتیبان را وارد کنید.");
+      var inp = doc.createElement("input");
+      inp.type = "password";
+      inp.dir = "ltr";
+      inp.style.cssText = "width:100%;box-sizing:border-box;border:1px solid #d1d5db;border-radius:10px;padding:9px 12px;font-size:13px;font-family:inherit";
+      var row = doc.createElement("div");
+      row.style.cssText = "display:flex;gap:8px;justify-content:flex-end;margin-top:12px";
+      var cancel = doc.createElement("button");
+      cancel.type = "button";
+      cancel.textContent = "انصراف";
+      cancel.style.cssText = "border:1px solid #e5e7eb;background:#fff;color:#111827;border-radius:10px;padding:8px 14px;font-size:13px;cursor:pointer";
+      var okb = doc.createElement("button");
+      okb.type = "button";
+      okb.textContent = "بازیابی";
+      okb.style.cssText = "border:0;background:#2563eb;color:#fff;border-radius:10px;padding:8px 16px;font-size:13px;cursor:pointer";
+      cancel.addEventListener("click", function () { if (ov.parentNode) ov.parentNode.removeChild(ov); cb(null); });
+      okb.addEventListener("click", function () { var v = inp.value || ""; if (ov.parentNode) ov.parentNode.removeChild(ov); cb(v || null); });
+      inp.addEventListener("keydown", function (ev) { if (ev.key === "Enter") okb.click(); });
+      row.appendChild(cancel); row.appendChild(okb);
+      box.appendChild(ttl); box.appendChild(dsc); box.appendChild(inp); box.appendChild(row);
+      ov.appendChild(box);
+      doc.body.appendChild(ov);
+      setTimeout(function () { try { inp.focus(); } catch (e) {} }, 60);
+    }
+
+    function runRestore(buf, fname, password) {
+      return root.zenBakUnwrap(buf, password).then(function (res) {
+        if (res && res.kind === "needpassword") {
+          return new Promise(function (res2) {
+            askBakPassword(!!res.wrong, function (pw) {
+              if (!pw) { res2(null); return; }
+              runRestore(buf, fname, pw).then(res2, function (e) { toast(e && e.message ? e.message : "بازیابی ناموفق بود", true); res2(null); });
+            });
+          });
+        }
+        if (res && res.kind === "zenbak") {
+          return restoreZenbak(res.tables, fname);
+        }
+        if (res && res.kind === "mdb") {
+          if (!root.zenMdb || !root.zenMdb.parse) throw new Error("موتور خواندن پایگاه‌داده بارگذاری نشده است");
+          var ab = res.u8.buffer.slice(res.u8.byteOffset, res.u8.byteOffset + res.u8.byteLength);
+          var parsed = root.zenMdb.parse(ab);
+          showBakPreview(parsed, fname);
+          return null;
+        }
+        return null;
+      });
+    }
+
     primaryBtn(c2, "انتخاب فایل .bak و بازیابی", function () {
       return new Promise(function (resolve) {
         pickFile(".bak,.mdb,.accdb,application/octet-stream", function (f) {
           Promise.resolve().then(function () {
             return readAsArrayBuffer(f);
           }).then(function (buf) {
-            var det = null;
-            try { det = root.zenBakDetect(buf); } catch (e) { det = null; }
-            if (det && det.type === "zenbak") {
-              return restoreZenbak(det.tables, f.name);
-            }
-            if (det && det.type === "mdb") {
-              if (!root.zenMdb || !root.zenMdb.parse) throw new Error("موتور خواندن پایگاه‌داده بارگذاری نشده است");
-              var parsed = root.zenMdb.parse(buf);
-              showBakPreview(parsed, f.name);
-              resolve(null);
-              return null;
-            }
-            throw new Error("این فایل یک نسخهٔ پشتیبان معتبر .bak نیست — بازیابی فقط از طریق فایل .bak انجام می‌شود");
+            return runRestore(buf, f.name, null);
           }).then(function (r) {
             resolve(r);
           }).catch(function (e) {
             var msg = e && e.message ? e.message : "خواندن فایل ناموفق بود";
-            if (msg.indexOf("امضا") >= 0) msg = "این فایل یک نسخهٔ پشتیبان معتبر .bak نیست — فایل پشتیبان (.bak) را از برنامهٔ مبدأ تهیه کنید";
             toast(msg, true);
             resolve(null);
           });
