@@ -776,6 +776,8 @@
     scanTimer = setTimeout(function () {
       scanTimer = null;
       try { scanTables(doc.body); } catch (e) {}
+      try { ensureSidebarChip(); } catch (e) {}
+      try { updateHandle(); } catch (e) {}
     }, 300);
   }
 
@@ -807,7 +809,16 @@
       " .zen-drawer-handle .zen-drawer-lbl{font-size:10px;letter-spacing:1px;writing-mode:vertical-rl;}" +
       " html.zen-drawer-closed .zen-drawer-handle{right:0;}" +
       "}" +
-      "@media (max-width:1023.9px){ .zen-drawer-handle{display:none !important;} }";
+      /* موبایل و عرض‌های کمتر: دستگیرهٔ کوچک‌تر روی لبهٔ راست، همیشه دیده می‌شود؛
+         کلیک آن منوی موبایل خود برنامه را باز و بسته می‌کند */
+      "@media (max-width:1023.9px){" +
+      " .zen-drawer-handle{position:fixed;top:50%;right:0;transform:translateY(-50%);z-index:80;" +
+      "  width:26px;min-height:72px;border:1px solid #cbd5e1;border-left:none;border-radius:12px 0 0 12px;" +
+      "  background:rgba(255,255,255,.92);color:#334155;cursor:pointer;display:flex;flex-direction:column;" +
+      "  align-items:center;justify-content:center;box-shadow:0 2px 10px rgba(0,0,0,.18);padding:4px 0;font-family:inherit;}" +
+      " .zen-drawer-handle .zen-drawer-ic{font-size:14px;line-height:1;}" +
+      " .zen-drawer-handle .zen-drawer-lbl{display:none;}" +
+      "}";
     doc.head.appendChild(st);
   }
 
@@ -819,12 +830,28 @@
     doc.documentElement.classList.toggle("zen-drawer-closed", closed);
     updateHandle();
   }
+  /* منوی موبایل خود برنامه: پس‌زمینهٔ نیمه‌شفاف = باز بودن؛ دکمهٔ همبرگری هدر = کلید باز/بسته */
+  function mobileMenuOpen() {
+    try { return !!doc.querySelector('div[class*="bg-black/40"][class*="inset-0"]'); } catch (e) { return false; }
+  }
+  function mobileDrawerToggle() {
+    var bd = null;
+    try { bd = doc.querySelector('div[class*="bg-black/40"][class*="inset-0"]'); } catch (e) {}
+    if (bd) { try { bd.click(); } catch (e) {} return; }
+    var ham = null;
+    try { ham = doc.querySelector('button[class*="lg:hidden"][class*="text-sidebar-foreground"]'); } catch (e) {}
+    if (ham) { try { ham.click(); } catch (e) {} return; }
+    try { doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}
+  }
   function updateHandle() {
     var hd = doc.querySelector(".zen-drawer-handle");
     if (!hd) return;
-    var closed = doc.documentElement.classList.contains("zen-drawer-closed");
+    var mobile = false;
+    try { mobile = window.innerWidth < 1024; } catch (e) {}
+    var closed = mobile ? !mobileMenuOpen()
+                        : doc.documentElement.classList.contains("zen-drawer-closed");
     var ic = hd.querySelector(".zen-drawer-ic");
-    if (ic) ic.textContent = closed ? "☰" : "»";
+    if (ic) ic.textContent = closed ? "☰" : "×";
     var lb = hd.querySelector(".zen-drawer-lbl");
     if (lb) lb.textContent = "منو";
     hd.title = closed ? "باز کردن منوی کنار برنامه" : "بستن منوی کنار برنامه";
@@ -845,6 +872,9 @@
       hd.appendChild(ic);
       hd.appendChild(lb);
       hd.addEventListener("click", function () {
+        var mobile = false;
+        try { mobile = window.innerWidth < 1024; } catch (e) {}
+        if (mobile) { mobileDrawerToggle(); updateHandle(); return; }
         var closed = doc.documentElement.classList.contains("zen-drawer-closed");
         setDrawer(!closed);
       });
@@ -857,14 +887,18 @@
 
   /* ================= نشان نسخهٔ در حال اجرا =================
    * شمارهٔ نسخه از همین اسکریپت (?v=NN در index.html) خوانده می‌شود؛
-   * کاربر همیشه می‌تواند ببیند نسخهٔ برنامه چیست. نشان کلیک‌پذیر نیست. */
-  function initVersionBadge() {
-    if (doc.getElementById("zen-ver-badge")) return;
-    var v = "";
+   * در دو جا نمایش داده می‌شود: گوشهٔ پایین صفحه و بالای خود منوی کنار —
+   * کاربر همیشه می‌تواند ببیند نسخهٔ برنامه چیست. هیچ‌کدام کلیک‌پذیر نیستند. */
+  function assetVer() {
     try {
       var s = doc.querySelector('script[src*="zen-invoice.js"]');
-      if (s) { var m = /v=(\d+)/.exec(s.getAttribute("src") || ""); if (m) v = m[1]; }
+      if (s) { var m = /v=(\d+)/.exec(s.getAttribute("src") || ""); if (m) return m[1]; }
     } catch (e) {}
+    return "";
+  }
+  function initVersionBadge() {
+    if (doc.getElementById("zen-ver-badge")) return;
+    var v = assetVer();
     if (!v) return;
     var el = doc.createElement("div");
     el.id = "zen-ver-badge";
@@ -874,25 +908,28 @@
       "background:rgba(37,99,235,.10);color:#2563eb;font-family:inherit";
     doc.body.appendChild(el);
   }
+  /* نشان نسخه داخل خود منوی کنار (قبل از سربرگ منو) — روی موبایل هم دیده می‌شود */
+  function ensureSidebarChip() {
+    var aside = doc.querySelector("aside.bg-sidebar");
+    if (!aside || aside.querySelector("#zen-aside-ver")) return;
+    var v = assetVer();
+    if (!v) return;
+    var el = doc.createElement("div");
+    el.id = "zen-aside-ver";
+    el.textContent = "Zenbalance v" + v;
+    el.style.cssText = "direction:ltr;text-align:center;font-size:10px;color:#64748b;" +
+      "padding:4px 0 2px;letter-spacing:.4px;pointer-events:none";
+    aside.insertBefore(el, aside.firstChild);
+  }
 
   /* ================= به‌روزرسانی خودکار نسخه =================
-   * وقتی سرویس‌ورکر تازه کنترل صفحه را گرفت و این صفحه با نسخهٔ قدیمی بار
-   * شده بود، یک بار خودکار بازخوانی می‌شود تا کاربر همیشه جدیدترین نسخه را
-   * ببیند (نشانگر جلسه جلوی حلقهٔ بی‌پایان را می‌گیرد). هنگام مراجعهٔ مجدد
-   * به تب هم بررسی نسخه در پس‌زمینه انجام می‌شود. */
+   * بارگذاری اجباری نسخهٔ تازه از سمت خود سرویس‌ورکر انجام می‌شود
+   * (activate → navigate همهٔ صفحه‌های باز — حتی صفحه‌های قدیمی گیرکرده).
+   * اینجا فقط هنگام مراجعهٔ مجدد به تب، بررسی نسخه در پس‌زمینه صدا زده
+   * می‌شود تا زنجیرهٔ نصب→فعال‌سازی→هدایت هرچه زودتر شروع شود. */
   function initSwAutoUpdate() {
     try {
-      if (!navigator.serviceWorker || !navigator.serviceWorker.addEventListener) return;
-      var had = !!navigator.serviceWorker.controller;
-      var flag = "zen_sw_reloading";
-      navigator.serviceWorker.addEventListener("controllerchange", function () {
-        if (!had) return;
-        try {
-          if (sessionStorage.getItem(flag) === "1") return;
-          sessionStorage.setItem(flag, "1");
-        } catch (e) {}
-        location.reload();
-      });
+      if (!navigator.serviceWorker) return;
       doc.addEventListener("visibilitychange", function () {
         if (doc.visibilityState !== "visible") return;
         navigator.serviceWorker.getRegistration().then(function (r) {
@@ -907,6 +944,7 @@
     initDrawer();
     initVersionBadge();
     initSwAutoUpdate();
+    ensureSidebarChip();
     var mo = new MutationObserver(scheduleScan);
     mo.observe(doc.documentElement, { childList: true, subtree: true });
     scheduleScan();

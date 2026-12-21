@@ -1,8 +1,8 @@
 /* Service Worker — Zenbalance (PWA آفلاین) */
-const CACHE = "zenbalance-v34";
+const CACHE = "zenbalance-v35";
 
 /* نسخهٔ اسکریپت‌های پوسته — باید با ?v= در index.html یکی باشد */
-const V = "?v=34";
+const V = "?v=35";
 
 /* فایل‌های پوسته برنامه که در نصب اول پیش‌بارگذاری می‌شوند.
    URLها دقیقاً با همان ?v= که index.html درخواست می‌کند ذخیره می‌شوند
@@ -39,6 +39,17 @@ self.addEventListener("activate", (event) => {
     caches.keys()
       .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
+      /* نسخهٔ تازه کنترل را گرفت: همهٔ صفحه‌های بازِ همین مبدأ یک بار به
+         نسخهٔ تازه هدایت می‌شوند — حتی صفحه‌هایی که با نسخهٔ قدیمیِ گیرکرده
+         بار شده بودند و هیچ مکانیزم به‌روزرسانی نداشتند */
+      .then(() => self.clients.matchAll({ type: "window", includeUncontrolled: true }))
+      .then((cs) => {
+        for (const c of cs) {
+          if (c.url && c.url.indexOf(self.location.origin) === 0) {
+            try { c.navigate(c.url); } catch (e) {}
+          }
+        }
+      })
   );
 });
 
