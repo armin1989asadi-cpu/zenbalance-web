@@ -855,9 +855,58 @@
 
   /* ================= راه‌اندازی ================= */
 
+  /* ================= نشان نسخهٔ در حال اجرا =================
+   * شمارهٔ نسخه از همین اسکریپت (?v=NN در index.html) خوانده می‌شود؛
+   * کاربر همیشه می‌تواند ببیند نسخهٔ برنامه چیست. نشان کلیک‌پذیر نیست. */
+  function initVersionBadge() {
+    if (doc.getElementById("zen-ver-badge")) return;
+    var v = "";
+    try {
+      var s = doc.querySelector('script[src*="zen-invoice.js"]');
+      if (s) { var m = /v=(\d+)/.exec(s.getAttribute("src") || ""); if (m) v = m[1]; }
+    } catch (e) {}
+    if (!v) return;
+    var el = doc.createElement("div");
+    el.id = "zen-ver-badge";
+    el.textContent = "v" + v;
+    el.style.cssText = "position:fixed;left:6px;bottom:6px;z-index:60;pointer-events:none;" +
+      "font-size:10px;line-height:1;padding:3px 7px;border-radius:8px;direction:ltr;" +
+      "background:rgba(37,99,235,.10);color:#2563eb;font-family:inherit";
+    doc.body.appendChild(el);
+  }
+
+  /* ================= به‌روزرسانی خودکار نسخه =================
+   * وقتی سرویس‌ورکر تازه کنترل صفحه را گرفت و این صفحه با نسخهٔ قدیمی بار
+   * شده بود، یک بار خودکار بازخوانی می‌شود تا کاربر همیشه جدیدترین نسخه را
+   * ببیند (نشانگر جلسه جلوی حلقهٔ بی‌پایان را می‌گیرد). هنگام مراجعهٔ مجدد
+   * به تب هم بررسی نسخه در پس‌زمینه انجام می‌شود. */
+  function initSwAutoUpdate() {
+    try {
+      if (!navigator.serviceWorker || !navigator.serviceWorker.addEventListener) return;
+      var had = !!navigator.serviceWorker.controller;
+      var flag = "zen_sw_reloading";
+      navigator.serviceWorker.addEventListener("controllerchange", function () {
+        if (!had) return;
+        try {
+          if (sessionStorage.getItem(flag) === "1") return;
+          sessionStorage.setItem(flag, "1");
+        } catch (e) {}
+        location.reload();
+      });
+      doc.addEventListener("visibilitychange", function () {
+        if (doc.visibilityState !== "visible") return;
+        navigator.serviceWorker.getRegistration().then(function (r) {
+          if (r && r.update) try { r.update(); } catch (e) {}
+        }).catch(function () {});
+      });
+    } catch (e) {}
+  }
+
   function boot() {
     if (!doc.body) { setTimeout(boot, 300); return; }
     initDrawer();
+    initVersionBadge();
+    initSwAutoUpdate();
     var mo = new MutationObserver(scheduleScan);
     mo.observe(doc.documentElement, { childList: true, subtree: true });
     scheduleScan();
