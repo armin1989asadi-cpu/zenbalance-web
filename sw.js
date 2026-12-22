@@ -1,8 +1,8 @@
 /* Service Worker — Zenbalance (PWA آفلاین) */
-const CACHE = "zenbalance-v36";
+const CACHE = "zenbalance-v37";
 
 /* نسخهٔ اسکریپت‌های پوسته — باید با ?v= در index.html یکی باشد */
-const V = "?v=36";
+const V = "?v=37";
 
 /* فایل‌های پوسته برنامه که در نصب اول پیش‌بارگذاری می‌شوند.
    URLها دقیقاً با همان ?v= که index.html درخواست می‌کند ذخیره می‌شوند
@@ -55,7 +55,7 @@ self.addEventListener("activate", (event) => {
 
 /* stale-while-revalidate: پاسخ کش فوراً برمی‌گردد و نسخهٔ تازه در پس‌زمینه
    ذخیره می‌شود — برای مدل‌های OCR و آیکون‌ها که حجیم‌اند و به‌روزرسانی
-   درجای‌شان قبلاً هرگز به کاربر نمی‌رسید. */
+   درجای‌شان قبلاً هرگز به کاربر نمی‌رسد. */
 function event_swr(req) {
   return caches.match(req).then(
     (cached) => {
@@ -149,7 +149,7 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     fetch(req)
       .then((res) => {
-        if (!res || !res.ok) return res; // ۴۰۴/۵xx کش نمی‌شود تا مسموم نشود
+        if (!res || !res.ok) return res; // ۴۰۴/۵xx کش نمی‌شود تا کش مسموم نشود
         const copy = res.clone();
         caches.open(CACHE).then((c) => c.put(req, copy));
         return res;
