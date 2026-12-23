@@ -8,7 +8,7 @@ const V = "?v=37";
    URLها دقیقاً با همان ?v= که index.html درخواست می‌کند ذخیره می‌شوند
    تا اولین بازدید آفلاین هم اسکریپت‌های پوسته را داشته باشد. */
 const PRECACHE = [
-  "/",
+  "/zenbalance-web/",
   "/zenbalance-web/offline.html",
   "/zenbalance-web/manifest.json",
   "/zenbalance-web/zen-modern.css" + V,
